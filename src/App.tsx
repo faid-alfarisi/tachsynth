@@ -88,9 +88,9 @@ export function App() {
     clutch: false,
   });
   const pointerPedalsRef = useRef({
-    throttle: false,
-    brake: false,
-    clutch: false,
+    throttle: 0,
+    brake: 0,
+    clutch: 0,
   });
   const controlsRef = useRef<SimControls>({
     throttle: 0,
@@ -234,9 +234,9 @@ export function App() {
       keysRef.current.throttle = false;
       keysRef.current.brake = false;
       keysRef.current.clutch = false;
-      pointerPedalsRef.current.throttle = false;
-      pointerPedalsRef.current.brake = false;
-      pointerPedalsRef.current.clutch = false;
+      pointerPedalsRef.current.throttle = 0;
+      pointerPedalsRef.current.brake = 0;
+      pointerPedalsRef.current.clutch = 0;
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -264,13 +264,16 @@ export function App() {
       const ctrl = controlsRef.current;
 
       if (sim) {
-        // Smooth pedal ramp for organic throttle/brake feel
-        const targetThrottle =
-          keysRef.current.throttle || pointerPedalsRef.current.throttle ? 1 : 0;
-        const targetBrake =
-          keysRef.current.brake || pointerPedalsRef.current.brake ? 1 : 0;
-        const targetClutch =
-          keysRef.current.clutch || pointerPedalsRef.current.clutch ? 1 : 0;
+        // Smooth pedal ramp for organic throttle/brake feel (supports analog touch slide!)
+        const targetThrottle = keysRef.current.throttle
+          ? 1
+          : pointerPedalsRef.current.throttle;
+        const targetBrake = keysRef.current.brake
+          ? 1
+          : pointerPedalsRef.current.brake;
+        const targetClutch = keysRef.current.clutch
+          ? 1
+          : pointerPedalsRef.current.clutch;
 
         ctrl.throttle += (targetThrottle - ctrl.throttle) * Math.min(1, frameDt * 18);
         ctrl.brake += (targetBrake - ctrl.brake) * Math.min(1, frameDt * 16);
@@ -353,6 +356,14 @@ export function App() {
     if (st.speedMs < -0.15) return 'KM/H ◀ BACK';
     return st.gear === -1 ? 'KM/H (REV)' : 'KM/H';
   }, []);
+
+  // Compute analog 0.2..1.0 pedal travel from vertical touch/pointer position
+  const getPedalAmount = (el: HTMLElement, clientY: number): number => {
+    const rect = el.getBoundingClientRect();
+    if (rect.height <= 0) return 1;
+    const ratioFromBottom = 1 - (clientY - rect.top) / rect.height;
+    return Math.max(0.2, Math.min(1, ratioFromBottom * 1.15));
+  };
 
   // Shift-light LED progress (8 LEDs from 65% to 98% of redline)
   const rpmRatio = hud.rpm / preset.redlineRpm;
@@ -535,7 +546,7 @@ export function App() {
                 </div>
               </div>
 
-              {/* Interactive Pedals */}
+              {/* Interactive Pedals (multi-touch + analog vertical slide!) */}
               <div className="pedals-row">
                 {shiftMode !== 'dct' && (
                   <button
@@ -544,13 +555,13 @@ export function App() {
                     onPointerDown={(e) => {
                       e.currentTarget.setPointerCapture(e.pointerId);
                       void ensureAudioStarted();
-                      pointerPedalsRef.current.clutch = true;
+                      pointerPedalsRef.current.clutch = 1;
                     }}
                     onPointerUp={() => {
-                      pointerPedalsRef.current.clutch = false;
+                      pointerPedalsRef.current.clutch = 0;
                     }}
                     onPointerCancel={() => {
-                      pointerPedalsRef.current.clutch = false;
+                      pointerPedalsRef.current.clutch = 0;
                     }}
                   >
                     <span
@@ -568,13 +579,18 @@ export function App() {
                   onPointerDown={(e) => {
                     e.currentTarget.setPointerCapture(e.pointerId);
                     void ensureAudioStarted();
-                    pointerPedalsRef.current.brake = true;
+                    pointerPedalsRef.current.brake = getPedalAmount(e.currentTarget, e.clientY);
+                  }}
+                  onPointerMove={(e) => {
+                    if (pointerPedalsRef.current.brake > 0) {
+                      pointerPedalsRef.current.brake = getPedalAmount(e.currentTarget, e.clientY);
+                    }
                   }}
                   onPointerUp={() => {
-                    pointerPedalsRef.current.brake = false;
+                    pointerPedalsRef.current.brake = 0;
                   }}
                   onPointerCancel={() => {
-                    pointerPedalsRef.current.brake = false;
+                    pointerPedalsRef.current.brake = 0;
                   }}
                 >
                   <span
@@ -591,20 +607,27 @@ export function App() {
                   onPointerDown={(e) => {
                     e.currentTarget.setPointerCapture(e.pointerId);
                     void ensureAudioStarted();
-                    pointerPedalsRef.current.throttle = true;
+                    pointerPedalsRef.current.throttle = getPedalAmount(e.currentTarget, e.clientY);
+                  }}
+                  onPointerMove={(e) => {
+                    if (pointerPedalsRef.current.throttle > 0) {
+                      pointerPedalsRef.current.throttle = getPedalAmount(e.currentTarget, e.clientY);
+                    }
                   }}
                   onPointerUp={() => {
-                    pointerPedalsRef.current.throttle = false;
+                    pointerPedalsRef.current.throttle = 0;
                   }}
                   onPointerCancel={() => {
-                    pointerPedalsRef.current.throttle = false;
+                    pointerPedalsRef.current.throttle = 0;
                   }}
                 >
                   <span
                     className="pedal-fill"
                     style={{ height: `${Math.round(hud.throttle * 100)}%` }}
                   />
-                  <span className="pedal-label">GAS</span>
+                  <span className="pedal-label">
+                    GAS {hud.throttle > 0.05 ? `${Math.round(hud.throttle * 100)}%` : ''}
+                  </span>
                   <kbd>W / ↑</kbd>
                 </button>
               </div>
@@ -909,7 +932,7 @@ export function App() {
           </section>
 
           {/* Keyboard Controls Legend */}
-          <section className="panel-card" aria-label="Keyboard Controls">
+          <section className="panel-card keyboard-card" aria-label="Keyboard Controls">
             <div className="panel-header">
               <h2>Keyboard Controls</h2>
               <span className="panel-sub">Click anywhere or press any key to start audio</span>

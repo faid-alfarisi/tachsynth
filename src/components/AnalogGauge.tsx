@@ -45,7 +45,7 @@ export function AnalogGauge({
     const render = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const rect = canvas.getBoundingClientRect();
-      const size = Math.max(180, Math.floor(Math.min(rect.width, rect.height || rect.width)));
+      const size = Math.max(120, Math.floor(Math.min(rect.width, rect.height || rect.width)));
 
       if (canvas.width !== Math.floor(size * dpr) || canvas.height !== Math.floor(size * dpr)) {
         canvas.width = Math.floor(size * dpr);
