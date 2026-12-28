@@ -1,0 +1,555 @@
+import type { EnginePreset } from './enginePresets';
+
+export type ForcedInductionMode = 'na' | 'turbo' | 'supercharger';
+export type ShiftMode = 'dct' | 'manual-assist' | 'manual';
+
+export interface SimControls {
+  throttle: number; // 0..1
+  brake: number; // 0..1
+  clutch: number; // 0..1 (1 = fully pressed / disengaged)
+  shiftMode: ShiftMode;
+  ignitionOn: boolean;
+  carWeightKg: number; // 500..6000
+  roadGradePct: number; // -15..25 (%)
+  inductionMode: ForcedInductionMode;
+}
+
+export interface SimState {
+  rpm: number;
+  speedKmh: number;
+  speedMs: number;
+  gear: number; // -1 = R, 0 = N, 1..7
+  crankAngleDeg: number; // 0..720 continuous 4-stroke cycle
+  torqueNm: number;
+  horsepower: number;
+  engineLoad: number; // 0..1 effective load for audio
+  effectiveThrottle: number; // 0..1 actual throttle after shift lift-off
+  effectiveClutch: number; // 0..1 (0 = engaged, 1 = disengaged)
+  isShifting: boolean;
+  revLimiterCut: boolean;
+  overrun: number; // 0..1 off-throttle deceleration intensity
+  boostBar: number; // -0.65 (vacuum) .. +1.40 bar
+  turboSpool: number; // 0..1 turbine speed
+  bovIntensity: number; // 0..1 blow-off valve / flutter release
+  shiftLight: boolean;
+  isStalled: boolean;
+  rpmVelocity: number; // RPM/s for needle damping / shift feel
+}
+
+const GRAVITY = 9.81;
+const AIR_DENSITY = 1.225;
+const DRAG_AREA_CDA = 0.68; // typical car Cd * A
+const ROLLING_RESISTANCE = 0.015;
+const DRIVETRAIN_EFFICIENCY = 0.88;
+const MAX_BRAKE_DECEL_FORCE_FACTOR = 10.5; // m/s^2 peak braking
+
+export function createInitialSimState(preset: EnginePreset): SimState {
+  return {
+    rpm: preset.idleRpm,
+    speedKmh: 0,
+    speedMs: 0,
+    gear: 0,
+    crankAngleDeg: 0,
+    torqueNm: 0,
+    horsepower: 0,
+    engineLoad: 0.08,
+    effectiveThrottle: 0,
+    effectiveClutch: 1,
+    isShifting: false,
+    revLimiterCut: false,
+    overrun: 0,
+    boostBar: -0.55,
+    turboSpool: 0,
+    bovIntensity: 0,
+    shiftLight: false,
+    isStalled: false,
+    rpmVelocity: 0,
+  };
+}
+
+/**
+ * Evaluates full-throttle engine torque curve at a given RPM.
+ */
+export function evaluateTorqueCurve(preset: EnginePreset, rpm: number): number {
+  if (rpm < 250) return 0;
+  const normalized = rpm / preset.peakTorqueRpm;
+
+  // Smooth bell-like volumetric efficiency curve peaking at peakTorqueRpm
+  let efficiency: number;
+  if (rpm <= preset.peakTorqueRpm) {
+    const lowEnd = 0.58 + 0.42 * Math.sin(Math.min(1, normalized) * (Math.PI / 2));
+    efficiency = lowEnd;
+  } else {
+    const overRatio =
+      (rpm - preset.peakTorqueRpm) /
+      Math.max(500, preset.redlineRpm - preset.peakTorqueRpm);
+    // Gentle drop-off after peak torque so HP stays strong toward redline
+    efficiency = Math.max(0.55, 1 - 0.26 * overRatio * overRatio);
+  }
+
+  return preset.peakTorqueNm * efficiency;
+}
+
+export type GearCount = 5 | 6 | 7;
+
+export function getGearRatiosForCount(preset: EnginePreset, gearCount: GearCount): number[] {
+  const rev = preset.gearRatios[0];
+  if (gearCount === 6) return preset.gearRatios;
+
+  const first = preset.gearRatios[1];
+  // 5-speed has slightly shorter top overdrive; 7-speed has closer ratios + taller highway 7th
+  const top =
+    gearCount === 5
+      ? preset.gearRatios[preset.gearRatios.length - 1] * 1.08
+      : preset.gearRatios[preset.gearRatios.length - 1] * 0.84;
+
+  // Geometric progression with slight progressive tightening in upper gears (realistic automotive spacing)
+  const ratios: number[] = [rev];
+  for (let i = 0; i < gearCount; i++) {
+    const t = i / (gearCount - 1);
+    // Curve slightly so 1->2 is a bigger drop than 5->6->7
+    const shaped = Math.pow(t, 0.92);
+    const ratio = first * Math.pow(top / first, shaped);
+    ratios.push(Math.round(ratio * 100) / 100);
+  }
+  return ratios;
+}
+
+export function getGearRatio(
+  preset: EnginePreset,
+  gear: number,
+  gearCount: GearCount = 6
+): number {
+  if (gear === 0) return 0;
+  const ratios = getGearRatiosForCount(preset, gearCount);
+  if (gear === -1) return ratios[0]; // Reverse is index 0
+  return ratios[gear] ?? 0;
+}
+
+export function getMaxGear(gearCount: GearCount = 6): number {
+  return gearCount;
+}
+
+export function formatGearLabel(gear: number): string {
+  if (gear === -1) return 'R';
+  if (gear === 0) return 'N';
+  return String(gear);
+}
+
+type ShiftPhase = 'idle' | 'clutch-in' | 'engaging' | 'clutch-out';
+
+const SHIFT_CLUTCH_IN_SEC = 0.075;
+const SHIFT_ENGAGE_SEC = 0.115;
+const SHIFT_CLUTCH_OUT_SEC = 0.125;
+
+/**
+ * Advances the engine + drivetrain physics by dt seconds.
+ * Call in small sub-steps (e.g. 240 Hz) for rock-solid stability.
+ */
+export class DrivetrainSimulator {
+  public state: SimState;
+  private preset: EnginePreset;
+  private gearCount: GearCount = 6;
+  private limiterTimer = 0;
+  private prevThrottle = 0;
+
+  // Automated manual shift sequence state (for 'manual-assist' mode)
+  private shiftPhase: ShiftPhase = 'idle';
+  private shiftTimer = 0;
+  private pendingGear: number | null = null;
+  private shiftDirection: 1 | -1 = 1;
+
+  constructor(preset: EnginePreset, gearCount: GearCount = 6) {
+    this.preset = preset;
+    this.gearCount = gearCount;
+    this.state = createInitialSimState(preset);
+  }
+
+  public setPreset(preset: EnginePreset): void {
+    this.preset = preset;
+    const maxGear = getMaxGear(this.gearCount);
+    if (this.state.gear > maxGear) {
+      this.state.gear = maxGear;
+    }
+    this.cancelShift();
+    this.state.rpm = Math.max(preset.idleRpm, Math.min(this.state.rpm, preset.redlineRpm));
+    this.state.isStalled = false;
+  }
+
+  public setGearCount(count: GearCount): void {
+    this.gearCount = count;
+    if (this.state.gear > count) {
+      this.state.gear = count;
+    }
+    if (this.pendingGear !== null && this.pendingGear > count) {
+      this.pendingGear = count;
+    }
+  }
+
+  private cancelShift(): void {
+    this.shiftPhase = 'idle';
+    this.shiftTimer = 0;
+    this.pendingGear = null;
+    this.state.isShifting = false;
+  }
+
+  private requestGearChange(targetGear: number, shiftMode: ShiftMode): boolean {
+    const maxGear = getMaxGear(this.gearCount);
+    const clamped = Math.max(-1, Math.min(maxGear, targetGear));
+    if (clamped === -1 && this.state.speedMs > 1.5) return false;
+
+    const baseGear = this.pendingGear ?? this.state.gear;
+    if (clamped === baseGear) return false;
+
+    // Instant shift for DCT, full manual, or shifting out of Neutral at standstill
+    if (
+      shiftMode !== 'manual-assist' ||
+      (this.state.gear === 0 && Math.abs(this.state.speedMs) < 0.5) ||
+      clamped === 0
+    ) {
+      this.cancelShift();
+      this.state.gear = clamped;
+      return true;
+    }
+
+    // Manual Assist choreography: lift gas -> clutch in -> change gear -> release clutch -> reapply gas
+    this.pendingGear = clamped;
+    this.shiftDirection = clamped > baseGear ? 1 : -1;
+    if (this.shiftPhase === 'idle' || this.shiftPhase === 'clutch-out') {
+      this.shiftPhase = 'clutch-in';
+      this.shiftTimer = 0;
+    }
+    this.state.isShifting = true;
+    return true;
+  }
+
+  public shiftUp(shiftMode: ShiftMode = 'dct'): boolean {
+    const baseGear = this.pendingGear ?? this.state.gear;
+    return this.requestGearChange(baseGear + 1, shiftMode);
+  }
+
+  public shiftDown(shiftMode: ShiftMode = 'dct'): boolean {
+    const baseGear = this.pendingGear ?? this.state.gear;
+    return this.requestGearChange(baseGear - 1, shiftMode);
+  }
+
+  public setGear(gear: number): void {
+    const maxGear = getMaxGear(this.gearCount);
+    const clamped = Math.max(-1, Math.min(maxGear, gear));
+    if (clamped === -1 && this.state.speedMs > 2) return;
+    this.cancelShift();
+    this.state.gear = clamped;
+  }
+
+  public resetVehicle(): void {
+    this.cancelShift();
+    this.state = createInitialSimState(this.preset);
+    this.limiterTimer = 0;
+  }
+
+  public step(dt: number, controls: SimControls): SimState {
+    const s = this.state;
+    const p = this.preset;
+    const prevRpm = s.rpm;
+
+    // 1. Ignition off -> coast engine down to 0 RPM
+    if (!controls.ignitionOn) {
+      s.revLimiterCut = false;
+      s.torqueNm = 0;
+      s.horsepower = 0;
+      s.engineLoad = 0;
+      s.overrun = 0;
+      s.boostBar = 0;
+      s.turboSpool = Math.max(0, s.turboSpool - dt * 1.4);
+      s.bovIntensity = 0;
+      s.shiftLight = false;
+      s.rpm = Math.max(0, s.rpm - (1800 + s.rpm * 0.65) * dt);
+      this.stepVehicleFreeRoll(dt, controls);
+      s.crankAngleDeg = (s.crankAngleDeg + (s.rpm / 60) * 360 * dt) % 720;
+      s.rpmVelocity = (s.rpm - prevRpm) / Math.max(dt, 1e-4);
+      return s;
+    }
+
+    // Auto-restart if ignition is on and stalled
+    if (s.isStalled && controls.throttle > 0.05) {
+      s.isStalled = false;
+      s.rpm = p.idleRpm;
+    }
+
+    // 2. Rev limiter logic (classic crisp fuel-cut bounce)
+    if (s.rpm >= p.redlineRpm) {
+      s.revLimiterCut = true;
+      this.limiterTimer = 0.055; // ~18 Hz bounce
+    } else if (this.limiterTimer > 0) {
+      this.limiterTimer -= dt;
+      if (this.limiterTimer <= 0 && s.rpm < p.redlineRpm - 140) {
+        s.revLimiterCut = false;
+      }
+    } else {
+      s.revLimiterCut = false;
+    }
+
+    // 2.5 Manual-Assist shift choreography (lift gas -> clutch in -> change gear -> release clutch)
+    let driverThrottle = controls.throttle;
+    let assistClutchOverride = 0;
+
+    if (controls.shiftMode !== 'manual-assist' && this.shiftPhase !== 'idle') {
+      if (this.pendingGear !== null) {
+        this.state.gear = this.pendingGear;
+      }
+      this.cancelShift();
+    }
+
+    if (this.shiftPhase !== 'idle') {
+      this.shiftTimer += dt;
+      if (this.shiftPhase === 'clutch-in') {
+        const progress = Math.min(1, this.shiftTimer / SHIFT_CLUTCH_IN_SEC);
+        driverThrottle = controls.throttle * (1 - progress);
+        assistClutchOverride = progress;
+        if (this.shiftTimer >= SHIFT_CLUTCH_IN_SEC) {
+          if (this.pendingGear !== null) {
+            this.state.gear = this.pendingGear;
+            this.pendingGear = null;
+          }
+          this.shiftPhase = 'engaging';
+          this.shiftTimer = 0;
+        }
+      } else if (this.shiftPhase === 'engaging') {
+        assistClutchOverride = 1;
+        // On downshift, give a subtle realistic rev-match blip; on upshift, stay off gas so RPM drops
+        if (this.shiftDirection === -1 && Math.abs(s.speedMs) > 2.5) {
+          const blipPhase = this.shiftTimer / SHIFT_ENGAGE_SEC;
+          driverThrottle = blipPhase < 0.7 ? 0.55 : 0.15;
+        } else {
+          driverThrottle = 0;
+        }
+        if (this.shiftTimer >= SHIFT_ENGAGE_SEC) {
+          this.shiftPhase = 'clutch-out';
+          this.shiftTimer = 0;
+        }
+      } else if (this.shiftPhase === 'clutch-out') {
+        const progress = Math.min(1, this.shiftTimer / SHIFT_CLUTCH_OUT_SEC);
+        assistClutchOverride = 1 - progress;
+        driverThrottle = controls.throttle * progress;
+        if (this.shiftTimer >= SHIFT_CLUTCH_OUT_SEC) {
+          this.cancelShift();
+        }
+      }
+    }
+    s.isShifting = this.shiftPhase !== 'idle';
+    s.effectiveThrottle = driverThrottle;
+
+    // 3. Idle air control (keeps engine alive at idle RPM)
+    const idleError = p.idleRpm - s.rpm;
+    const idleAssist =
+      idleError > 0 ? Math.min(0.45, (idleError / 500) * 0.35 + 0.08) : 0;
+    const effectiveThrottle = s.revLimiterCut
+      ? 0
+      : Math.max(driverThrottle, idleAssist);
+
+    // 4. Forced induction (NA / Turbocharger / Supercharger) & engine torque
+    const rpmNorm = Math.max(0, Math.min(1, s.rpm / p.redlineRpm));
+    let boostMultiplier = 1.0;
+
+    if (controls.inductionMode === 'turbo') {
+      // Exhaust gas flow drives the snail with realistic spool-up lag
+      const exhaustFlow =
+        !s.revLimiterCut && driverThrottle > 0.08
+          ? Math.pow(Math.max(0, (rpmNorm - 0.16) / 0.84), 0.72) * (0.28 + 0.72 * driverThrottle)
+          : 0;
+      const spoolRate = exhaustFlow > s.turboSpool ? 1.85 : 2.9;
+      s.turboSpool += (exhaustFlow - s.turboSpool) * Math.min(1, dt * spoolRate);
+
+      // Trigger BOV / flutter when lifting off throttle while spool is high (including between manual shifts!)
+      const throttleDropNow = Math.max(0, this.prevThrottle - driverThrottle);
+      if (throttleDropNow > 0.03 && s.turboSpool > 0.22 && driverThrottle < 0.28) {
+        s.bovIntensity = Math.min(1, Math.max(s.bovIntensity, s.turboSpool * 1.15));
+      } else {
+        s.bovIntensity = Math.max(0, s.bovIntensity - dt * 2.1);
+      }
+
+      const targetBoost =
+        driverThrottle > 0.1
+          ? -0.45 * (1 - driverThrottle) + s.turboSpool * 1.38
+          : -0.62;
+      s.boostBar += (targetBoost - s.boostBar) * Math.min(1, dt * 14);
+      boostMultiplier = 1 + Math.max(0, s.boostBar) * 0.36;
+    } else if (controls.inductionMode === 'supercharger') {
+      // Belt-driven directly off the crankshaft: zero lag, instant boost
+      s.turboSpool = 0;
+      s.bovIntensity = 0;
+      const targetBoost =
+        driverThrottle > 0.06
+          ? -0.3 * (1 - driverThrottle) + (0.24 + 0.64 * rpmNorm) * driverThrottle
+          : -0.52;
+      s.boostBar += (targetBoost - s.boostBar) * Math.min(1, dt * 28);
+      boostMultiplier = 1 + Math.max(0, s.boostBar) * 0.42;
+    } else {
+      // Naturally aspirated: manifold vacuum only (0 bar at WOT)
+      s.turboSpool = Math.max(0, s.turboSpool - dt * 3);
+      s.bovIntensity = 0;
+      const targetVac = -0.62 * (1 - effectiveThrottle);
+      s.boostBar += (targetVac - s.boostBar) * Math.min(1, dt * 18);
+    }
+
+    const maxTorque = evaluateTorqueCurve(p, s.rpm) * boostMultiplier;
+    const combustionTorque = maxTorque * effectiveThrottle;
+    const scParasitic = controls.inductionMode === 'supercharger' ? 8 : 0;
+    const frictionTorque =
+      (p.engineBraking + scParasitic) *
+      (0.28 + 0.72 * (s.rpm / p.redlineRpm)) *
+      (1 - effectiveThrottle * 0.72);
+    const netEngineTorque = combustionTorque - frictionTorque;
+
+    // 5. Effective clutch engagement (0 = locked, 1 = disengaged)
+    const gearRatio = getGearRatio(p, s.gear, this.gearCount);
+    let effectiveClutch = Math.max(controls.clutch, assistClutchOverride);
+    if (s.gear === 0) {
+      effectiveClutch = 1;
+    } else if (controls.shiftMode !== 'manual') {
+      const wheelRpmFromSpeed = (s.speedMs / (2 * Math.PI * p.wheelRadiusM)) * 60;
+      // Signed: negative when rolling opposite to selected gear (e.g. rolling backwards in 1st)
+      const coupledEngineRpm = wheelRpmFromSpeed * gearRatio * p.finalDrive;
+      // Smoothly slip clutch during launch from standstill, low speed, or opposite rollback
+      if (coupledEngineRpm < p.idleRpm * 1.15) {
+        if (driverThrottle < 0.04) {
+          effectiveClutch = Math.max(effectiveClutch, 0.99);
+        } else {
+          // Progressive launch engagement as throttle & RPM rise
+          const launchEngage = Math.min(
+            1,
+            driverThrottle * 1.6 * Math.max(0.25, (s.rpm - p.idleRpm * 0.8) / 1400)
+          );
+          effectiveClutch = Math.max(effectiveClutch, 1 - launchEngage);
+        }
+      }
+    }
+    s.effectiveClutch = effectiveClutch;
+
+    // 6. Couple engine to wheels & integrate vehicle motion
+    const totalRatio = gearRatio * p.finalDrive;
+    const mass = Math.max(400, controls.carWeightKg);
+
+    // Resistive forces on the car
+    const speedSign = s.speedMs >= 0 ? 1 : -1;
+    const aeroDrag = 0.5 * AIR_DENSITY * DRAG_AREA_CDA * s.speedMs * s.speedMs * speedSign;
+    const rollingDrag =
+      Math.abs(s.speedMs) > 0.02 ? ROLLING_RESISTANCE * mass * GRAVITY * speedSign : 0;
+    const gradeForce = mass * GRAVITY * (controls.roadGradePct / 100);
+    const brakeForceMag = controls.brake * mass * MAX_BRAKE_DECEL_FORCE_FACTOR;
+
+    if (s.gear === 0 || effectiveClutch >= 0.99) {
+      // Free-revving engine
+      const angularAccel = netEngineTorque / p.flywheelInertia; // rad/s^2
+      const rpmDelta = (angularAccel * 60) / (2 * Math.PI) * dt;
+      s.rpm = Math.max(p.idleRpm * 0.65, Math.min(p.redlineRpm + 260, s.rpm + rpmDelta));
+      this.stepVehicleFreeRoll(dt, controls);
+    } else {
+      const engagement = 1 - effectiveClutch; // 0..1
+      const wheelOmega = s.speedMs / p.wheelRadiusM; // rad/s
+      const targetEngineOmega = wheelOmega * totalRatio; // rad/s (signed for reverse)
+      const currentEngineOmega = (s.rpm * 2 * Math.PI) / 60;
+
+      // Clutch coupling torque transfers power & pulls engine RPM toward wheel-matched RPM (signed)
+      const clutchCapacity = p.peakTorqueNm * 2.2 * engagement;
+      const omegaDiff = currentEngineOmega - targetEngineOmega;
+      const clutchTorque = Math.max(
+        -clutchCapacity,
+        Math.min(clutchCapacity, omegaDiff * 42 * engagement + netEngineTorque * engagement)
+      );
+
+      // Update engine speed
+      const engineOmegaAccel = (netEngineTorque - clutchTorque) / p.flywheelInertia;
+      const nextEngineOmega = currentEngineOmega + engineOmegaAccel * dt;
+      s.rpm = Math.max(
+        p.idleRpm * 0.55,
+        Math.min(p.redlineRpm + 280, (nextEngineOmega * 60) / (2 * Math.PI))
+      );
+
+      // Drive force at tire contact patch
+      const driveForce =
+        ((clutchTorque * totalRatio * DRIVETRAIN_EFFICIENCY) / p.wheelRadiusM);
+
+      let totalForce = driveForce - aeroDrag - rollingDrag - gradeForce;
+      if (Math.abs(s.speedMs) > 0.05) {
+        totalForce -= brakeForceMag * speedSign;
+      } else if (controls.brake > 0.05 && Math.abs(driveForce - gradeForce) < brakeForceMag) {
+        totalForce = 0;
+        s.speedMs = 0;
+      }
+
+      const accel = totalForce / mass;
+      const nextSpeed = s.speedMs + accel * dt;
+
+      // Prevent braking from reversing direction
+      if (controls.brake > 0.05 && Math.sign(nextSpeed) !== Math.sign(s.speedMs) && Math.abs(s.speedMs) < 1.5) {
+        s.speedMs = 0;
+      } else {
+        s.speedMs = nextSpeed;
+      }
+    }
+
+    // Clamp tiny creeping speed when stopped with no throttle
+    if (Math.abs(s.speedMs) < 0.03 && controls.throttle < 0.02 && Math.abs(controls.roadGradePct) < 0.5) {
+      s.speedMs = 0;
+    }
+
+    // 7. Derived telemetry
+    s.speedKmh = Math.abs(s.speedMs) * 3.6;
+    s.torqueNm = Math.max(0, combustionTorque);
+    s.horsepower = (s.torqueNm * s.rpm) / 7127; // metric HP
+
+    // Smooth engine load for audio synthesis (higher under heavy throttle & lower gears/heavy car)
+    const rawLoad = s.revLimiterCut
+      ? 0.05
+      : Math.min(1, driverThrottle * 0.85 + (s.gear !== 0 ? (1 - effectiveClutch) * 0.15 : 0));
+    s.engineLoad += (rawLoad - s.engineLoad) * Math.min(1, dt * 18);
+
+    // Detect throttle lift-off at high RPM for exhaust overrun/burble (also fires during manual-assist shifts!)
+    const throttleDrop = Math.max(0, this.prevThrottle - driverThrottle);
+    if (throttleDrop > 0.02 && s.rpm > p.idleRpm + 1600) {
+      s.overrun = Math.min(1, s.overrun + throttleDrop * 2.2);
+    } else if (driverThrottle < 0.05 && s.rpm > p.idleRpm + 1200) {
+      s.overrun = Math.max(0, s.overrun - dt * 0.55);
+    } else {
+      s.overrun = Math.max(0, s.overrun - dt * 3.5);
+    }
+    this.prevThrottle = driverThrottle;
+
+    s.shiftLight = s.rpm >= p.redlineRpm * 0.89;
+
+    // Advance crank angle (0..720 degrees = 2 full revolutions = 1 four-stroke cycle)
+    s.crankAngleDeg = (s.crankAngleDeg + (s.rpm / 60) * 360 * dt) % 720;
+    s.rpmVelocity = (s.rpm - prevRpm) / Math.max(dt, 1e-4);
+
+    return s;
+  }
+
+  private stepVehicleFreeRoll(dt: number, controls: SimControls): void {
+    const s = this.state;
+    const mass = Math.max(400, controls.carWeightKg);
+    const speedSign = s.speedMs >= 0 ? 1 : -1;
+    const aeroDrag = 0.5 * AIR_DENSITY * DRAG_AREA_CDA * s.speedMs * s.speedMs * speedSign;
+    const rollingDrag =
+      Math.abs(s.speedMs) > 0.02 ? ROLLING_RESISTANCE * mass * GRAVITY * speedSign : 0;
+    const gradeForce = mass * GRAVITY * (controls.roadGradePct / 100);
+    const brakeForceMag = controls.brake * mass * MAX_BRAKE_DECEL_FORCE_FACTOR;
+
+    let totalForce = -aeroDrag - rollingDrag - gradeForce;
+    if (Math.abs(s.speedMs) > 0.03) {
+      totalForce -= brakeForceMag * speedSign;
+    } else if (controls.brake > 0.05 && Math.abs(gradeForce) < brakeForceMag) {
+      s.speedMs = 0;
+      s.speedKmh = 0;
+      return;
+    }
+
+    const nextSpeed = s.speedMs + (totalForce / mass) * dt;
+    if (Math.sign(nextSpeed) !== Math.sign(s.speedMs) && Math.abs(s.speedMs) < 1.0 && Math.abs(controls.roadGradePct) < 0.5) {
+      s.speedMs = 0;
+    } else {
+      s.speedMs = nextSpeed;
+    }
+    s.speedKmh = Math.abs(s.speedMs) * 3.6;
+  }
+}
