@@ -55,6 +55,7 @@ export function App() {
   const [volume, setVolume] = useState<number>(0.65);
   const [showPistons, setShowPistons] = useState<boolean>(true);
   const [pistonSlowMo, setPistonSlowMo] = useState<boolean>(false);
+  const [keyboardMaxGas, setKeyboardMaxGas] = useState<number>(100);
 
   const [hud, setHud] = useState<HudSnapshot>({
     gear: 0,
@@ -104,6 +105,7 @@ export function App() {
   });
   const presetRef = useRef<EnginePreset>(DEFAULT_PRESET);
   const fuelTypeRef = useRef<FuelType>('gasoline');
+  const keyboardMaxGasRef = useRef<number>(100);
 
   // Sync React state -> simulation controls ref
   useEffect(() => {
@@ -136,6 +138,10 @@ export function App() {
   useEffect(() => {
     controlsRef.current.inductionMode = inductionMode;
   }, [inductionMode]);
+
+  useEffect(() => {
+    keyboardMaxGasRef.current = keyboardMaxGas;
+  }, [keyboardMaxGas]);
 
   useEffect(() => {
     audioRef.current?.setVolume(volume);
@@ -264,9 +270,9 @@ export function App() {
       const ctrl = controlsRef.current;
 
       if (sim) {
-        // Smooth pedal ramp for organic throttle/brake feel (supports analog touch slide!)
+        // Smooth pedal ramp for organic throttle/brake feel (supports analog touch slide + PC max gas limiter!)
         const targetThrottle = keysRef.current.throttle
-          ? 1
+          ? keyboardMaxGasRef.current / 100
           : pointerPedalsRef.current.throttle;
         const targetBrake = keysRef.current.brake
           ? 1
@@ -357,12 +363,12 @@ export function App() {
     return st.gear === -1 ? 'KM/H (REV)' : 'KM/H';
   }, []);
 
-  // Compute analog 0.2..1.0 pedal travel from vertical touch/pointer position
+  // Compute analog 0.06..1.0 pedal travel from vertical touch/pointer position
   const getPedalAmount = (el: HTMLElement, clientY: number): number => {
     const rect = el.getBoundingClientRect();
     if (rect.height <= 0) return 1;
     const ratioFromBottom = 1 - (clientY - rect.top) / rect.height;
-    return Math.max(0.2, Math.min(1, ratioFromBottom * 1.15));
+    return Math.max(0.06, Math.min(1, ratioFromBottom * 1.08));
   };
 
   // Shift-light LED progress (8 LEDs from 65% to 98% of redline)
@@ -931,11 +937,47 @@ export function App() {
             </div>
           </section>
 
-          {/* Keyboard Controls Legend */}
+          {/* Keyboard Controls Legend (PC only) */}
           <section className="panel-card keyboard-card" aria-label="Keyboard Controls">
             <div className="panel-header">
               <h2>Keyboard Controls</h2>
               <span className="panel-sub">Click anywhere or press any key to start audio</span>
+            </div>
+
+            <div className="slider-group" style={{ marginBottom: 14 }}>
+              <div className="slider-row">
+                <label htmlFor="max-gas-slider">Keyboard Max Gas (W / ↑ / Space)</label>
+                <span className="slider-value">{keyboardMaxGas}%</span>
+              </div>
+              <input
+                id="max-gas-slider"
+                type="range"
+                min={10}
+                max={100}
+                step={5}
+                value={keyboardMaxGas}
+                aria-valuetext={`${keyboardMaxGas} percent maximum keyboard throttle`}
+                style={
+                  {
+                    '--control-value': keyboardMaxGas,
+                    '--attr-min': 10,
+                    '--attr-max': 100,
+                  } as React.CSSProperties
+                }
+                onChange={(e) => setKeyboardMaxGas(Number(e.target.value))}
+              />
+              <div className="preset-chips">
+                {[25, 50, 75, 100].map((pct) => (
+                  <button
+                    key={pct}
+                    type="button"
+                    className={`mini-pill ${keyboardMaxGas === pct ? 'is-active' : ''}`}
+                    onClick={() => setKeyboardMaxGas(pct)}
+                  >
+                    {pct}%
+                  </button>
+                ))}
+              </div>
             </div>
 
             <ul className="key-list">

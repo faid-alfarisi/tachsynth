@@ -351,11 +351,22 @@ export class DrivetrainSimulator {
     const rpmNorm = Math.max(0, Math.min(1, s.rpm / p.redlineRpm));
     let boostMultiplier = 1.0;
 
+    // Real-world progressive pedal curve + throttle butterfly airflow choking at high RPM:
+    // At partial throttle (e.g. 20%), the narrow butterfly opening chokes air intake as RPM rises,
+    // so the engine naturally cruises/plateaus at a realistic mid RPM instead of screaming to redline.
+    const progressiveThrottle = Math.pow(effectiveThrottle, 1.65);
+    const chokeLimitRpmNorm = 0.16 + 0.92 * Math.pow(effectiveThrottle, 0.72);
+    const butterflyFlow =
+      rpmNorm <= chokeLimitRpmNorm
+        ? 1.0
+        : Math.max(0.05, 1 - (rpmNorm - chokeLimitRpmNorm) * 2.4);
+
     if (controls.inductionMode === 'turbo') {
       // Exhaust gas flow drives the snail with realistic spool-up lag
       const exhaustFlow =
         !s.revLimiterCut && driverThrottle > 0.08
-          ? Math.pow(Math.max(0, (rpmNorm - 0.16) / 0.84), 0.72) * (0.28 + 0.72 * driverThrottle)
+          ? Math.pow(Math.max(0, (rpmNorm - 0.16) / 0.84), 0.72) *
+            (0.18 + 0.82 * Math.pow(driverThrottle, 1.35))
           : 0;
       const spoolRate = exhaustFlow > s.turboSpool ? 1.85 : 2.9;
       s.turboSpool += (exhaustFlow - s.turboSpool) * Math.min(1, dt * spoolRate);
@@ -380,7 +391,7 @@ export class DrivetrainSimulator {
       s.bovIntensity = 0;
       const targetBoost =
         driverThrottle > 0.06
-          ? -0.3 * (1 - driverThrottle) + (0.24 + 0.64 * rpmNorm) * driverThrottle
+          ? -0.3 * (1 - driverThrottle) + (0.24 + 0.64 * rpmNorm) * Math.pow(driverThrottle, 1.3)
           : -0.52;
       s.boostBar += (targetBoost - s.boostBar) * Math.min(1, dt * 28);
       boostMultiplier = 1 + Math.max(0, s.boostBar) * 0.42;
@@ -388,17 +399,17 @@ export class DrivetrainSimulator {
       // Naturally aspirated: manifold vacuum only (0 bar at WOT)
       s.turboSpool = Math.max(0, s.turboSpool - dt * 3);
       s.bovIntensity = 0;
-      const targetVac = -0.62 * (1 - effectiveThrottle);
+      const targetVac = -0.62 * (1 - progressiveThrottle);
       s.boostBar += (targetVac - s.boostBar) * Math.min(1, dt * 18);
     }
 
     const maxTorque = evaluateTorqueCurve(p, s.rpm) * boostMultiplier;
-    const combustionTorque = maxTorque * effectiveThrottle;
+    const combustionTorque = maxTorque * progressiveThrottle * butterflyFlow;
     const scParasitic = controls.inductionMode === 'supercharger' ? 8 : 0;
+    const pumpingLoss = (1 - progressiveThrottle) * (18 + 42 * rpmNorm);
     const frictionTorque =
-      (p.engineBraking + scParasitic) *
-      (0.28 + 0.72 * (s.rpm / p.redlineRpm)) *
-      (1 - effectiveThrottle * 0.72);
+      ((p.engineBraking + scParasitic) * (0.28 + 0.72 * rpmNorm) + pumpingLoss) *
+      (1 - progressiveThrottle * 0.65);
     const netEngineTorque = combustionTorque - frictionTorque;
 
     // 5. Effective clutch engagement (0 = locked, 1 = disengaged)

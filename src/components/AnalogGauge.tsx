@@ -60,10 +60,11 @@ export function AnalogGauge({
       const cy = size / 2;
       const r = size * 0.46;
 
-      // Smooth needle slightly for ultra-fluid visual feel
-      const target = Math.max(0, Math.min(maxValue * 1.03, getValue()));
+      // Smooth value for fluid digital & needle motion; let digital readout climb past maxValue
+      // while pegging the analog needle cleanly just past the end of the dial
+      const target = Math.max(0, getValue());
       displayValue += (target - displayValue) * 0.35;
-      const clampedRatio = Math.max(0, Math.min(1.02, displayValue / maxValue));
+      const clampedRatio = Math.max(0, Math.min(1.03, displayValue / maxValue));
       const alertActive = getAlert ? getAlert() : false;
 
       // Outer metallic bezel
