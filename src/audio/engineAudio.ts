@@ -1,6 +1,14 @@
 import type { EnginePreset, FuelType } from '../sim/enginePresets';
 import type { ForcedInductionMode, SimState } from '../sim/drivetrainPhysics';
 
+export type ExhaustPopMode = 'off' | 'mild' | 'loud';
+
+const POP_MODE_GAINS: Record<ExhaustPopMode, number> = {
+  off: 0,
+  mild: 0.65,
+  loud: 1.35,
+};
+
 export class EngineAudioEngine {
   private ctx: AudioContext | null = null;
   private workletNode: AudioWorkletNode | null = null;
@@ -88,7 +96,8 @@ export class EngineAudioEngine {
     state: SimState,
     throttle: number,
     ignitionOn: boolean,
-    inductionMode: ForcedInductionMode
+    inductionMode: ForcedInductionMode,
+    popMode: ExhaustPopMode = 'mild'
   ): void {
     if (!this.workletNode || !this.isInitialized) return;
 
@@ -103,6 +112,7 @@ export class EngineAudioEngine {
       inductionMode,
       turboSpool: state.turboSpool,
       bovIntensity: state.bovIntensity,
+      popModeGain: POP_MODE_GAINS[popMode],
       volume: this.muted ? 0 : this.volume,
     });
   }

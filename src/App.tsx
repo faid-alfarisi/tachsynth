@@ -16,7 +16,7 @@ import {
   type SimControls,
   type SimState,
 } from './sim/drivetrainPhysics';
-import { EngineAudioEngine } from './audio/engineAudio';
+import { EngineAudioEngine, type ExhaustPopMode } from './audio/engineAudio';
 import { AnalogGauge } from './components/AnalogGauge';
 import { CylinderVisualizer } from './components/CylinderVisualizer';
 
@@ -48,6 +48,7 @@ export function App() {
   const [roadGradePct, setRoadGradePct] = useState<number>(0);
   const [gearCount, setGearCount] = useState<GearCount>(6);
   const [inductionMode, setInductionMode] = useState<ForcedInductionMode>('na');
+  const [popMode, setPopMode] = useState<ExhaustPopMode>('mild');
   const [shiftMode, setShiftMode] = useState<ShiftMode>('manual-assist');
   const [ignitionOn, setIgnitionOn] = useState<boolean>(true);
   const [audioReady, setAudioReady] = useState<boolean>(false);
@@ -106,6 +107,7 @@ export function App() {
   const presetRef = useRef<EnginePreset>(DEFAULT_PRESET);
   const fuelTypeRef = useRef<FuelType>('gasoline');
   const keyboardMaxGasRef = useRef<number>(100);
+  const popModeRef = useRef<ExhaustPopMode>('mild');
 
   // Sync React state -> simulation controls ref
   useEffect(() => {
@@ -142,6 +144,10 @@ export function App() {
   useEffect(() => {
     keyboardMaxGasRef.current = keyboardMaxGas;
   }, [keyboardMaxGas]);
+
+  useEffect(() => {
+    popModeRef.current = popMode;
+  }, [popMode]);
 
   useEffect(() => {
     audioRef.current?.setVolume(volume);
@@ -298,7 +304,8 @@ export function App() {
           sim.state,
           sim.state.effectiveThrottle,
           ctrl.ignitionOn,
-          ctrl.inductionMode
+          ctrl.inductionMode,
+          popModeRef.current
         );
 
         // Update React HUD at ~24 Hz (gauges & pistons render at 60-120 Hz directly on canvas)
@@ -805,6 +812,42 @@ export function App() {
                     onClick={() => {
                       void ensureAudioStarted();
                       setInductionMode(opt.id);
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="slider-group" style={{ marginTop: 14 }}>
+              <div className="slider-row">
+                <span>Exhaust Pops (Overrun)</span>
+                <span className="slider-value">
+                  {popMode === 'off'
+                    ? 'Off (Clean Stock)'
+                    : popMode === 'mild'
+                      ? 'Mild Burble'
+                      : 'Loud Pops & Bangs'}
+                </span>
+              </div>
+              <div className="preset-chips" role="radiogroup" aria-label="Exhaust overrun pops intensity">
+                {(
+                  [
+                    { id: 'off', label: 'Off' },
+                    { id: 'mild', label: 'Mild' },
+                    { id: 'loud', label: 'Loud (Bangs)' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={popMode === opt.id}
+                    className={`mini-pill ${popMode === opt.id ? 'is-active' : ''}`}
+                    onClick={() => {
+                      void ensureAudioStarted();
+                      setPopMode(opt.id);
                     }}
                   >
                     {opt.label}

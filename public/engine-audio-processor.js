@@ -66,9 +66,13 @@ class EngineAudioProcessor extends AudioWorkletProcessor {
     this.dcPrevIn = 0;
     this.dcPrevOut = 0;
 
-    // Overrun pop envelope
+    // Overrun pop / burble synthesizer state (bassy pitch-drop + warm lowpassed burst)
     this.popEnv = 0;
+    this.popPhase = 0;
+    this.popFreq = 110;
+    this.popNoiseLp = 0;
     this.popCooldown = 0;
+    this.popModeGain = 0.65; // 0 = off, 0.65 = mild, 1.35 = loud
 
     // Forced induction (turbo whistle + BOV flutter + supercharger whine)
     this.inductionMode = 'na'; // 'na' | 'turbo' | 'supercharger'
@@ -123,6 +127,9 @@ class EngineAudioProcessor extends AudioWorkletProcessor {
         this.inductionMode = msg.inductionMode || 'na';
         this.targetTurboSpool = msg.turboSpool ?? 0;
         this.targetBovIntensity = msg.bovIntensity ?? 0;
+        if (typeof msg.popModeGain === 'number') {
+          this.popModeGain = msg.popModeGain;
+        }
         if (typeof msg.volume === 'number') {
           this.masterVolume = msg.volume;
         }
@@ -255,18 +262,36 @@ class EngineAudioProcessor extends AudioWorkletProcessor {
         (halfOrder + firstOrder + firingFundamental) *
           (this.ignitionOn > 0.5 && this.revLimiter < 0.5 ? 0.55 + 0.45 * this.load : 0.14);
 
-      // Exhaust overrun crackles & pops when lifting off throttle at high RPM
-      if (this.overrun > 0.12 && this.overrunPop > 0.05 && this.ignitionOn > 0.5) {
+      // Exhaust overrun burbles & bassy pops when lifting off throttle at high RPM
+      if (this.overrun > 0.14 && this.overrunPop > 0.05 && this.popModeGain > 0.01 && this.ignitionOn > 0.5) {
         if (this.popCooldown > 0) {
           this.popCooldown -= invSr;
-        } else if (Math.abs(this.nextNoise()) > 0.9965 - this.overrun * 0.0025) {
-          this.popEnv = (0.55 + 0.45 * Math.abs(this.nextNoise())) * this.overrun * this.overrunPop;
-          this.popCooldown = 0.045 + Math.abs(this.nextNoise()) * 0.11;
+        } else {
+          const triggerChance = 0.9978 - this.overrun * 0.0022 * Math.min(1.4, this.popModeGain);
+          if (Math.abs(this.nextNoise()) > triggerChance) {
+            const rnd = Math.abs(this.nextNoise());
+            // Mix of soft burbles and occasional deeper punchy pops
+            const isBigBang = rnd > 0.72;
+            this.popEnv =
+              (isBigBang ? 0.95 : 0.45 + rnd * 0.35) *
+              this.overrun *
+              this.overrunPop *
+              this.popModeGain;
+            this.popPhase = 0;
+            this.popFreq = isBigBang ? 145 + rnd * 35 : 105 + rnd * 45;
+            this.popCooldown = isBigBang ? 0.14 + rnd * 0.16 : 0.065 + rnd * 0.11;
+          }
         }
       }
       if (this.popEnv > 0.001) {
-        rawSignal += (this.nextNoise() * 0.9 + Math.sin(crankRad * 3.0) * 0.5) * this.popEnv * 1.4;
-        this.popEnv *= Math.exp(-invSr * 48.0);
+        // Rapid pitch-dropping bass thump (145 Hz -> ~52 Hz) + warm lowpassed gas burst (no harsh click!)
+        this.popPhase += (Math.PI * 2.0) * this.popFreq * invSr;
+        this.popFreq = Math.max(48, this.popFreq * Math.exp(-invSr * 26.0));
+        const thump = Math.sin(this.popPhase) * 0.85 + Math.sin(this.popPhase * 2.0) * 0.28;
+        const burstCut = (2.0 * Math.PI * 420.0) * invSr;
+        this.popNoiseLp += burstCut * (this.nextNoise() - this.popNoiseLp);
+        rawSignal += (thump * 0.75 + this.popNoiseLp * 0.95) * this.popEnv * 1.45;
+        this.popEnv *= Math.exp(-invSr * 26.0);
       }
 
       // Soft nonlinear exhaust saturation (adds rich growl under heavy load)
