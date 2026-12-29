@@ -747,6 +747,32 @@ input[type='range']:focus-visible {
   color: #fdba74;
 }
 
+.mini-pill:disabled {
+  opacity: 0.32;
+  cursor: not-allowed;
+}
+
+.cyl-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.cyl-pill {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 0.82rem;
+  font-weight: 700;
+  padding: 7px 4px;
+  text-align: center;
+}
+
+.builder-two-col {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+  margin-top: 10px;
+}
+
 .toggle-inline {
   display: inline-flex;
   align-items: center;

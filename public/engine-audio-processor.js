@@ -21,7 +21,10 @@ class EngineAudioProcessor extends AudioWorkletProcessor {
     // Engine configuration
     this.firingAngles = [0, 180, 540, 360];
     this.cylinders = 4;
+    this.cycleSpanDeg = 720; // 720 for 4-stroke, 360 for 2-stroke / rotary
+    this.isTwoStroke = false;
     this.isCrossplane = false;
+    this.isBoxer = false;
     this.isDiesel = false;
     this.isRotary = false;
     this.resonanceHz = 145;
@@ -96,7 +99,11 @@ class EngineAudioProcessor extends AudioWorkletProcessor {
       if (msg.type === 'config') {
         this.firingAngles = msg.firingAngles || [0, 180, 540, 360];
         this.cylinders = this.firingAngles.length;
+        this.isTwoStroke = msg.strokeCycle === 2;
+        this.cycleSpanDeg = this.isTwoStroke ? 360.0 : 720.0;
+        this.crankAngle = this.crankAngle % this.cycleSpanDeg;
         this.isCrossplane = Boolean(msg.isCrossplane);
+        this.isBoxer = Boolean(msg.isBoxer);
         this.isDiesel = Boolean(msg.isDiesel);
         this.isRotary = Boolean(msg.isRotary);
         this.resonanceHz = msg.resonanceHz ?? 140;
@@ -108,9 +115,9 @@ class EngineAudioProcessor extends AudioWorkletProcessor {
 
         // Slight per-cylinder runner asymmetry gives natural acoustic character
         for (let i = 0; i < this.cylinders; i++) {
-          if (this.isCrossplane) {
-            // Emphasize uneven bank grouping for classic V8 crossplane burble
-            this.cylBankGain[i] = i % 2 === 0 ? 1.16 : 0.84;
+          if (this.isCrossplane || this.isBoxer) {
+            // Emphasize uneven bank grouping for classic V8 crossplane / Boxer UEL rumble
+            this.cylBankGain[i] = i % 2 === 0 ? 1.18 : 0.82;
           } else {
             this.cylBankGain[i] = 0.94 + ((i * 37) % 13) * 0.01;
           }
@@ -173,20 +180,21 @@ class EngineAudioProcessor extends AudioWorkletProcessor {
         continue;
       }
 
-      // Advance 4-stroke crank angle (0..720 deg)
+      // Advance crank angle (0..720 deg for 4-stroke, 0..360 deg for 2-stroke / rotary)
       const degPerSample = (rpm / 60.0) * 360.0 * invSr;
       const prevAngle = this.crankAngle;
       let nextAngle = prevAngle + degPerSample;
-      const wrapped = nextAngle >= 720.0;
-      if (wrapped) nextAngle -= 720.0;
+      const wrapped = nextAngle >= this.cycleSpanDeg;
+      if (wrapped) nextAngle -= this.cycleSpanDeg;
       this.crankAngle = nextAngle;
 
-      // Firing frequency in Hz (cylinders / 2 fires per crank revolution)
-      const firingHz = (rpm / 60.0) * (this.cylinders * 0.5);
-      const rpmNorm = Math.min(1.0, rpm / 9000.0);
+      // Firing frequency in Hz (2-stroke fires 1x per rev per cyl; 4-stroke fires 0.5x)
+      const firesPerRev = this.isTwoStroke ? this.cylinders : this.cylinders * 0.5;
+      const firingHz = (rpm / 60.0) * firesPerRev;
+      const rpmNorm = Math.min(1.0, rpm / 10000.0);
 
-      // Decay rate of combustion pulse scales with RPM so pulses stay crisp at high RPM
-      const pulseDecay = Math.exp(-invSr * (38.0 + firingHz * 2.15));
+      // Decay rate of combustion pulse scales with RPM (2-stroke pulses are extra crisp & snappy!)
+      const pulseDecay = Math.exp(-invSr * ((this.isTwoStroke ? 62.0 : 38.0) + firingHz * 2.15));
 
       let exhaustExcitation = 0.0;
 
@@ -237,6 +245,11 @@ class EngineAudioProcessor extends AudioWorkletProcessor {
             wave +=
               Math.sin(p * 4.0 + 0.7) * (0.24 + 0.22 * this.load) +
               Math.sin(p * 5.0 + 1.5) * (0.14 + 0.18 * rpmNorm);
+          } else if (this.isTwoStroke) {
+            // Classic 2-stroke expansion-chamber metallic "ring-ding / braaap" overtones
+            wave +=
+              Math.sin(p * 4.0 + 0.3) * (0.3 + 0.24 * this.load) +
+              Math.sin(p * 6.0 + 1.1) * (0.16 + 0.2 * rpmNorm);
           }
 
           exhaustExcitation += wave * env;
@@ -250,12 +263,12 @@ class EngineAudioProcessor extends AudioWorkletProcessor {
       // Normalize by sqrt(cylinders) so V12 isn't way louder than I3
       exhaustExcitation /= Math.sqrt(Math.max(1, this.cylinders)) * 0.85;
 
-      // Add sub-harmonic crank thump (especially strong at idle & for crossplane V8 / I3 / I5)
+      // Add sub-harmonic crank thump (especially strong at idle & for V/Boxer/I3/I5)
       const crankRad = (this.crankAngle * Math.PI) / 180.0;
-      const halfOrder = Math.sin(crankRad * 0.5) * (this.isCrossplane ? 0.32 : 0.08);
+      const halfOrder = Math.sin(crankRad * 0.5) * (this.isCrossplane || this.isBoxer ? 0.3 : 0.08);
       const firstOrder = Math.sin(crankRad) * (0.18 * this.rumble);
       const firingFundamental =
-        Math.sin((crankRad * this.cylinders) * 0.5) * (0.26 + 0.24 * this.load);
+        Math.sin(crankRad * firesPerRev) * (0.26 + 0.24 * this.load);
 
       let rawSignal =
         exhaustExcitation +

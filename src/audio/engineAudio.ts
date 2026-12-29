@@ -80,7 +80,9 @@ export class EngineAudioEngine {
     this.workletNode.port.postMessage({
       type: 'config',
       firingAngles: preset.firingAnglesDeg,
-      isCrossplane: preset.id === 'v8-crossplane' && fuelType === 'gasoline',
+      strokeCycle: preset.strokeCycle,
+      isCrossplane: preset.layout === 'v' && (preset.cylinders === 8 || preset.cylinders === 2) && fuelType === 'gasoline',
+      isBoxer: preset.layout === 'boxer' && fuelType === 'gasoline',
       isDiesel: fuelType === 'diesel',
       isRotary: fuelType === 'rotary',
       resonanceHz: preset.exhaust.resonanceHz,

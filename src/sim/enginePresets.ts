@@ -1,5 +1,25 @@
-export type EngineLayout = 'inline' | 'v' | 'w';
+export type EngineLayout = 'inline' | 'v' | 'w' | 'boxer';
 export type FuelType = 'gasoline' | 'diesel' | 'rotary';
+export type StrokeCycle = 2 | 4;
+export type BoreStrokeStyle = 'oversquare' | 'square' | 'undersquare';
+
+export const CYLINDER_COUNTS = [1, 2, 3, 4, 5, 6, 8, 10, 12, 16] as const;
+export type CylinderCount = (typeof CYLINDER_COUNTS)[number];
+
+export const ROTOR_COUNTS = [1, 2, 3, 4] as const;
+
+export const DISPLACEMENT_STEPS_CC = [
+  100, 150, 250, 500, 650, 1000, 1200, 1500, 2000, 2500, 3000, 3500, 4000, 5000, 6500, 8000, 10000,
+] as const;
+
+export interface EngineBuilderConfig {
+  cylinders: number; // 1..16 (or 1..4 rotors when rotary)
+  layout: EngineLayout;
+  strokeCycle: StrokeCycle;
+  displacementCc: number;
+  fuelType: FuelType;
+  boreStroke: BoreStrokeStyle;
+}
 
 export interface ExhaustProfile {
   /** Base resonant frequency of exhaust manifold/muffler (Hz) */
@@ -22,301 +42,373 @@ export interface EnginePreset {
   shortName: string;
   tagline: string;
   layout: EngineLayout;
+  strokeCycle: StrokeCycle;
+  boreStroke: BoreStrokeStyle;
+  boreMm: number;
+  strokeMm: number;
   cylinders: number;
+  displacementCc: number;
   displacementL: number;
   idleRpm: number;
   redlineRpm: number;
   maxGaugeRpm: number;
   peakTorqueNm: number;
   peakTorqueRpm: number;
-  flywheelInertia: number; // kg*m^2 equivalent scaling
+  flywheelInertia: number;
   engineBraking: number;
-  /** Crank angle (0..720 deg) when each cylinder ignites (4-stroke cycle) */
+  /** Crank angle (0..720 for 4T, 0..360 for 2T) when each cylinder ignites */
   firingAnglesDeg: number[];
   /** Physical crank pin phase angle (0..360 deg) for piston motion */
   crankPinAnglesDeg: number[];
-  /** V-bank angle in degrees (0 for inline) */
   bankAngleDeg: number;
-  /** Gear ratios: index 0 = Reverse, 1 = 1st, ... */
+  /** Gear ratios: index 0 = Reverse, 1..6 = Forward */
   gearRatios: number[];
   finalDrive: number;
   wheelRadiusM: number;
   exhaust: ExhaustProfile;
 }
 
-export const ENGINE_PRESETS: EnginePreset[] = [
-  {
-    id: 'i3-turbo',
-    name: '1.5L Inline-3 Turbo',
-    shortName: 'I3',
-    tagline: 'Quirky off-beat thrum, punchy low-end boost',
-    layout: 'inline',
-    cylinders: 3,
-    displacementL: 1.5,
-    idleRpm: 850,
-    redlineRpm: 6800,
-    maxGaugeRpm: 8000,
-    peakTorqueNm: 280,
-    peakTorqueRpm: 3600,
-    flywheelInertia: 0.16,
-    engineBraking: 34,
-    firingAnglesDeg: [0, 240, 480],
-    crankPinAnglesDeg: [0, 120, 240],
-    bankAngleDeg: 0,
-    gearRatios: [-3.45, 3.65, 2.15, 1.48, 1.12, 0.88, 0.72],
-    finalDrive: 3.9,
-    wheelRadiusM: 0.315,
+export function formatDisplacement(cc: number): string {
+  if (cc < 1000) return `${cc}cc`;
+  const liters = cc / 1000;
+  return `${Number.isInteger(liters) ? liters.toFixed(1) : liters.toFixed(1)}L`;
+}
+
+export function getValidLayoutsForCylinders(cylinders: number): EngineLayout[] {
+  if (cylinders === 1) return ['inline'];
+  if (cylinders === 2) return ['inline', 'v', 'boxer'];
+  if (cylinders === 3 || cylinders === 5) return ['inline'];
+  if (cylinders === 4 || cylinders === 6) return ['inline', 'v', 'boxer'];
+  if (cylinders === 8) return ['v', 'w', 'boxer', 'inline'];
+  if (cylinders === 10) return ['v'];
+  if (cylinders === 12) return ['v', 'w', 'boxer'];
+  if (cylinders === 16) return ['w', 'v'];
+  return ['inline'];
+}
+
+export function normalizeLayoutForCylinders(
+  cylinders: number,
+  preferred: EngineLayout
+): EngineLayout {
+  const valid = getValidLayoutsForCylinders(cylinders);
+  if (valid.includes(preferred)) return preferred;
+  return valid[0];
+}
+
+export function getDefaultCcForCylinders(cylinders: number, fuelType: FuelType): number {
+  if (fuelType === 'rotary') {
+    if (cylinders <= 1) return 650;
+    if (cylinders === 2) return 1200; // ~13B 1.3L class
+    if (cylinders === 3) return 2000; // 20B 2.0L
+    return 2500; // 26B 2.6L class
+  }
+  const map: Record<number, number> = {
+    1: 250,
+    2: 650,
+    3: 1200,
+    4: 2000,
+    5: 2500,
+    6: 3500,
+    8: 5000,
+    10: 5000,
+    12: 6500,
+    16: 8000,
+  };
+  return map[cylinders] ?? 2000;
+}
+
+function layoutShortLabel(cylinders: number, layout: EngineLayout): string {
+  if (cylinders === 1) return '1-Cyl';
+  if (layout === 'inline') return `I${cylinders}`;
+  if (layout === 'v') return `V${cylinders}`;
+  if (layout === 'w') return `W${cylinders}`;
+  return `F${cylinders}`; // Boxer / Flat
+}
+
+function layoutFullName(cylinders: number, layout: EngineLayout): string {
+  if (cylinders === 1) return 'Single-Cylinder';
+  if (layout === 'inline') return `Inline-${cylinders}`;
+  if (layout === 'v') return `V${cylinders}`;
+  if (layout === 'w') return `W${cylinders}`;
+  return `Boxer-${cylinders}`;
+}
+
+function generateFiringAngles(
+  cylinders: number,
+  layout: EngineLayout,
+  strokeCycle: StrokeCycle
+): { firing: number[]; pins: number[]; unevenBank: boolean } {
+  const cycleSpan = strokeCycle === 2 ? 360 : 720;
+  const step = cycleSpan / cylinders;
+
+  // Classic uneven V-Twin (e.g. 45-deg Harley / 90-deg Ducati lope)
+  if (cylinders === 2 && layout === 'v') {
+    const firing = strokeCycle === 2 ? [0, 150] : [0, 270];
+    return { firing, pins: [0, 90], unevenBank: true };
+  }
+
+  // Classic V8 Crossplane uneven firing rhythm
+  if (cylinders === 8 && layout === 'v' && strokeCycle === 4) {
+    return {
+      firing: [0, 90, 270, 180, 360, 450, 630, 540],
+      pins: [0, 90, 270, 180, 0, 90, 270, 180],
+      unevenBank: true,
+    };
+  }
+
+  // Boxer-4 Subaru-style unequal-length header pulse asymmetry
+  if (cylinders === 4 && layout === 'boxer' && strokeCycle === 4) {
+    return {
+      firing: [0, 170, 360, 550],
+      pins: [0, 180, 180, 0],
+      unevenBank: true,
+    };
+  }
+
+  // Standard firing distribution
+  const firing: number[] = [];
+  const pins: number[] = [];
+  for (let i = 0; i < cylinders; i++) {
+    firing.push(Math.round(i * step * 10) / 10);
+    pins.push(Math.round(((i * 360) / cylinders) % 360));
+  }
+  return {
+    firing,
+    pins,
+    unevenBank: layout === 'v' || layout === 'boxer',
+  };
+}
+
+/**
+ * Builds a complete, physically grounded EnginePreset from modular user selections:
+ * Cylinder count, Layout (Inline/V/W/Boxer), Stroke Cycle (2T/4T), Displacement (cc), and Fuel Type.
+ */
+export function buildEngineSpec(config: EngineBuilderConfig): EnginePreset {
+  const { fuelType } = config;
+  const displacementCc = Math.max(100, config.displacementCc);
+  const displacementL = displacementCc / 1000;
+
+  // Rotary (Wankel) path — always 2-stroke firing frequency (1 fire per 360 deg per rotor)
+  if (fuelType === 'rotary') {
+    const rotors = Math.max(1, Math.min(4, Math.round(config.cylinders)));
+    const ccPerRotor = displacementCc / rotors;
+    const redlineRaw = Math.round((10800 - Math.max(0, ccPerRotor - 500) * 2.2) / 100) * 100;
+    const redlineRpm = Math.max(7800, Math.min(11500, redlineRaw));
+    const maxGaugeRpm = Math.ceil((redlineRpm + 800) / 1000) * 1000;
+
+    // Peak torque scales with displacement (rotaries are lower torque per L, huge RPM)
+    const peakTorqueNm = Math.round(displacementL * 185);
+    const firingAnglesDeg: number[] = [];
+    const crankPinAnglesDeg: number[] = [];
+    for (let r = 0; r < rotors; r++) {
+      const phase = (r * 360) / rotors;
+      firingAnglesDeg.push(phase);
+      crankPinAnglesDeg.push(phase);
+    }
+
+    const code =
+      rotors === 1
+        ? '1-Rotor'
+        : rotors === 2
+          ? '13B 2-Rotor'
+          : rotors === 3
+            ? '20B 3-Rotor'
+            : '26B 4-Rotor';
+
+    return {
+      id: `rotary-${rotors}-${displacementCc}`,
+      name: `${formatDisplacement(displacementCc)} ${code} Rotary`,
+      shortName: `${rotors}R`,
+      tagline: 'Bridgeport brap-brap idle & screaming Wankel top-end',
+      layout: 'inline',
+      strokeCycle: 2,
+      boreStroke: 'square',
+      boreMm: 0,
+      strokeMm: 0,
+      cylinders: rotors,
+      displacementCc,
+      displacementL,
+      idleRpm: 1100,
+      redlineRpm,
+      maxGaugeRpm,
+      peakTorqueNm: Math.max(75, peakTorqueNm),
+      peakTorqueRpm: Math.round(redlineRpm * 0.75),
+      flywheelInertia: 0.08 + displacementL * 0.032,
+      engineBraking: 22 + displacementL * 10,
+      firingAnglesDeg,
+      crankPinAnglesDeg,
+      bankAngleDeg: 0,
+      gearRatios: [-3.3, 3.45, 2.22, 1.56, 1.18, 0.94, 0.76],
+      finalDrive: 4.3,
+      wheelRadiusM: 0.32,
+      exhaust: {
+        resonanceHz: Math.max(125, Math.min(260, Math.round(230 - ccPerRotor * 0.08 + rotors * 14))),
+        bodyHz: Math.max(380, Math.min(820, Math.round(520 + rotors * 65 - ccPerRotor * 0.12))),
+        rasp: 0.96,
+        rumble: 0.5,
+        intakeGain: 0.78,
+        overrunPop: 0.95,
+      },
+    };
+  }
+
+  // Piston Engine path (Gasoline or Diesel, 2-Stroke or 4-Stroke)
+  const cylinders = Math.max(1, Math.min(16, Math.round(config.cylinders)));
+  const layout = normalizeLayoutForCylinders(cylinders, config.layout);
+  const strokeCycle: StrokeCycle = config.strokeCycle;
+  const boreStroke: BoreStrokeStyle = config.boreStroke;
+  const isTwoStroke = strokeCycle === 2;
+  const isDiesel = fuelType === 'diesel';
+
+  // Displacement per cylinder governs piston mass, stroke length, redline & acoustic pitch!
+  const ccPerCyl = displacementCc / cylinders;
+
+  // Real bore x stroke dimensions from cylinder volume V = pi * (B/2)^2 * S
+  // Oversquare (B/S = 1.28) = wide bore, short stroke (high rev)
+  // Square (B/S = 1.00) = balanced
+  // Undersquare (B/S = 0.78) = narrow bore, long stroke (low-end torque & deep rumble)
+  const bsRatio = boreStroke === 'oversquare' ? 1.28 : boreStroke === 'undersquare' ? 0.78 : 1.0;
+  const volMm3 = ccPerCyl * 1000;
+  const strokeMm = Math.round(Math.cbrt((4 * volMm3) / (Math.PI * bsRatio * bsRatio)) * 10) / 10;
+  const boreMm = Math.round(strokeMm * bsRatio * 10) / 10;
+
+  // Redline formula: shorter stroke = lower piston speed = much higher redline!
+  let baseRedline =
+    5400 + 6200 * Math.exp(-ccPerCyl / 420) + (cylinders >= 10 ? 700 : 0);
+  if (boreStroke === 'oversquare') baseRedline *= 1.16;
+  else if (boreStroke === 'undersquare') baseRedline *= 0.85;
+  if (isTwoStroke) baseRedline += 1100;
+  if (isDiesel) baseRedline = Math.min(5400, Math.max(3600, baseRedline * 0.54));
+
+  const redlineRpm = Math.max(3600, Math.min(15000, Math.round(baseRedline / 100) * 100));
+  const maxGaugeRpm = Math.ceil((redlineRpm + 700) / 1000) * 1000;
+
+  let idleRpm = 720 + Math.round(520 * Math.exp(-ccPerCyl / 300));
+  if (boreStroke === 'oversquare') idleRpm += 120;
+  else if (boreStroke === 'undersquare') idleRpm = Math.max(550, idleRpm - 90);
+  if (isTwoStroke) idleRpm += 260;
+  if (isDiesel) idleRpm = Math.max(550, Math.round(idleRpm * 0.78));
+
+  // Specific torque (Nm per liter): long stroke boosts mechanical leverage & low-end torque
+  const nmPerLiter = isDiesel ? 175 : isTwoStroke ? 142 : 118;
+  const strokeTorqueFactor =
+    boreStroke === 'undersquare' ? 1.14 : boreStroke === 'oversquare' ? 0.93 : 1.0;
+  const peakTorqueNm = Math.max(12, Math.round(displacementL * nmPerLiter * strokeTorqueFactor));
+
+  const baseTorqueRpmFrac = isDiesel ? 0.43 : isTwoStroke ? 0.78 : 0.66;
+  const torqueRpmShift =
+    boreStroke === 'oversquare' ? 0.08 : boreStroke === 'undersquare' ? -0.1 : 0;
+  const peakTorqueRpm = Math.round(
+    redlineRpm * Math.max(0.32, Math.min(0.86, baseTorqueRpmFrac + torqueRpmShift))
+  );
+
+  // Rotating inertia scales with displacement & stroke leverage
+  let flywheelInertia = 0.045 + Math.pow(displacementL, 0.85) * 0.055;
+  if (boreStroke === 'oversquare') flywheelInertia *= 0.84;
+  else if (boreStroke === 'undersquare') flywheelInertia *= 1.22;
+  if (isTwoStroke) flywheelInertia *= 0.68;
+  if (isDiesel) flywheelInertia *= 1.5;
+
+  let engineBraking = 8 + displacementL * 11;
+  if (boreStroke === 'undersquare') engineBraking *= 1.15;
+  if (isTwoStroke) engineBraking *= 0.45; // 2-strokes have very light engine braking!
+  if (isDiesel) engineBraking *= 1.4;
+
+  // Final drive adapts so small high-rev bikes/cars and big low-rev diesels both pull cleanly
+  let finalDrive = displacementL < 0.6 ? 4.85 : displacementL < 1.8 ? 4.25 : displacementL < 4.5 ? 3.85 : 3.45;
+  if (isDiesel) finalDrive = Math.round(finalDrive * 0.74 * 100) / 100;
+
+  // Exhaust acoustics derived from cylinder size, cylinder count, layout, bore/stroke, and 2T/4T cycle
+  let resonanceHz = Math.round(90 + 165 * Math.exp(-ccPerCyl / 380) + Math.min(45, cylinders * 3.5));
+  let bodyHz = Math.round(210 + 420 * Math.exp(-ccPerCyl / 340) + Math.min(120, cylinders * 10));
+  let rasp = Math.min(0.95, 0.36 + 0.45 * Math.exp(-ccPerCyl / 420) + (cylinders >= 8 ? 0.14 : 0));
+  let rumble = Math.min(0.98, 0.34 + 0.52 * (1 - Math.exp(-ccPerCyl / 450)));
+
+  if (boreStroke === 'oversquare') {
+    resonanceHz = Math.round(resonanceHz * 1.14);
+    bodyHz = Math.round(bodyHz * 1.18);
+    rasp = Math.min(1, rasp + 0.12);
+    rumble *= 0.88;
+  } else if (boreStroke === 'undersquare') {
+    resonanceHz = Math.round(resonanceHz * 0.84);
+    bodyHz = Math.round(bodyHz * 0.82);
+    rumble = Math.min(1, rumble + 0.18);
+    rasp *= 0.86;
+  }
+
+  if (layout === 'v') {
+    resonanceHz = Math.round(resonanceHz * 0.88);
+    rumble = Math.min(1, rumble + 0.2);
+  } else if (layout === 'boxer') {
+    resonanceHz = Math.round(resonanceHz * 0.82);
+    rumble = Math.min(1, rumble + 0.24);
+    rasp = Math.min(1, rasp + 0.1);
+  } else if (layout === 'w') {
+    resonanceHz = Math.round(resonanceHz * 0.85);
+    rumble = Math.min(1, rumble + 0.26);
+  }
+
+  if (isTwoStroke) {
+    resonanceHz = Math.round(resonanceHz * 1.28);
+    bodyHz = Math.round(bodyHz * 1.42);
+    rasp = Math.min(1, rasp + 0.25);
+    rumble *= 0.65;
+  }
+
+  if (isDiesel) {
+    resonanceHz = Math.round(resonanceHz * 0.68);
+    bodyHz = Math.round(bodyHz * 0.64);
+    rasp *= 0.45;
+    rumble = Math.min(1, rumble + 0.25);
+  }
+
+  const { firing, pins } = generateFiringAngles(cylinders, layout, strokeCycle);
+  const shortName = layoutShortLabel(cylinders, layout);
+  const strokeTag = isTwoStroke ? '2-Stroke' : '4-Stroke';
+  const fuelTag = isDiesel ? 'Diesel' : 'Gasoline';
+
+  const tagline = isTwoStroke
+    ? `${strokeTag} expansion-chamber zing · ${Math.round(ccPerCyl)}cc/cyl · ${redlineRpm.toLocaleString()} RPM`
+    : isDiesel
+      ? `High-torque ${strokeTag} Diesel · ${Math.round(ccPerCyl)}cc/cyl · ${peakTorqueNm} Nm`
+      : `${layoutFullName(cylinders, layout)} ${strokeTag} · ${Math.round(ccPerCyl)}cc/cyl · ${redlineRpm.toLocaleString()} RPM`;
+
+  return {
+    id: `${layout}-${cylinders}-${strokeCycle}t-${boreStroke}-${displacementCc}-${fuelType}`,
+    name: `${formatDisplacement(displacementCc)} ${layoutFullName(cylinders, layout)} ${strokeTag} ${fuelTag}`,
+    shortName,
+    tagline,
+    layout,
+    strokeCycle,
+    boreStroke,
+    boreMm,
+    strokeMm,
+    cylinders,
+    displacementCc,
+    displacementL,
+    idleRpm,
+    redlineRpm,
+    maxGaugeRpm,
+    peakTorqueNm,
+    peakTorqueRpm,
+    flywheelInertia,
+    engineBraking,
+    firingAnglesDeg: firing,
+    crankPinAnglesDeg: pins,
+    bankAngleDeg: layout === 'v' ? 90 : layout === 'boxer' ? 180 : layout === 'w' ? 90 : 0,
+    gearRatios: [-3.3, 3.4, 2.15, 1.5, 1.14, 0.89, 0.71],
+    finalDrive,
+    wheelRadiusM: displacementL < 0.8 ? 0.295 : 0.325,
     exhaust: {
-      resonanceHz: 118,
-      bodyHz: 285,
-      rasp: 0.42,
-      rumble: 0.65,
-      intakeGain: 0.55,
-      overrunPop: 0.5,
+      resonanceHz,
+      bodyHz,
+      rasp,
+      rumble,
+      intakeGain: isTwoStroke ? 0.82 : isDiesel ? 0.55 : 0.68,
+      overrunPop: isDiesel ? 0 : isTwoStroke ? 0.45 : 0.68,
     },
-  },
-  {
-    id: 'i4-sport',
-    name: '2.0L Inline-4 Sport',
-    shortName: 'I4',
-    tagline: 'Crisp high-revving screamer, eager throttle',
-    layout: 'inline',
-    cylinders: 4,
-    displacementL: 2.0,
-    idleRpm: 900,
-    redlineRpm: 8400,
-    maxGaugeRpm: 9000,
-    peakTorqueNm: 245,
-    peakTorqueRpm: 6200,
-    flywheelInertia: 0.14,
-    engineBraking: 38,
-    firingAnglesDeg: [0, 180, 540, 360],
-    crankPinAnglesDeg: [0, 180, 180, 0],
-    bankAngleDeg: 0,
-    gearRatios: [-3.28, 3.55, 2.28, 1.62, 1.24, 0.98, 0.79],
-    finalDrive: 4.3,
-    wheelRadiusM: 0.31,
-    exhaust: {
-      resonanceHz: 145,
-      bodyHz: 370,
-      rasp: 0.65,
-      rumble: 0.42,
-      intakeGain: 0.72,
-      overrunPop: 0.55,
-    },
-  },
-  {
-    id: 'i5-turbo',
-    name: '2.5L Inline-5 Turbo',
-    shortName: 'I5',
-    tagline: 'Iconic rally warble, half-V10 harmony',
-    layout: 'inline',
-    cylinders: 5,
-    displacementL: 2.5,
-    idleRpm: 820,
-    redlineRpm: 7400,
-    maxGaugeRpm: 8000,
-    peakTorqueNm: 480,
-    peakTorqueRpm: 4200,
-    flywheelInertia: 0.19,
-    engineBraking: 44,
-    firingAnglesDeg: [0, 144, 576, 288, 432],
-    crankPinAnglesDeg: [0, 72, 216, 288, 144],
-    bankAngleDeg: 0,
-    gearRatios: [-3.4, 3.5, 2.2, 1.52, 1.15, 0.9, 0.72],
-    finalDrive: 3.85,
-    wheelRadiusM: 0.32,
-    exhaust: {
-      resonanceHz: 132,
-      bodyHz: 335,
-      rasp: 0.58,
-      rumble: 0.68,
-      intakeGain: 0.65,
-      overrunPop: 0.72,
-    },
-  },
-  {
-    id: 'v6-dohc',
-    name: '3.5L V6 DOHC',
-    shortName: 'V6',
-    tagline: 'Balanced midrange punch, smooth trumpet note',
-    layout: 'v',
-    cylinders: 6,
-    displacementL: 3.5,
-    idleRpm: 780,
-    redlineRpm: 7600,
-    maxGaugeRpm: 9000,
-    peakTorqueNm: 410,
-    peakTorqueRpm: 4900,
-    flywheelInertia: 0.21,
-    engineBraking: 48,
-    firingAnglesDeg: [0, 120, 240, 360, 480, 600],
-    crankPinAnglesDeg: [0, 60, 120, 180, 240, 300],
-    bankAngleDeg: 60,
-    gearRatios: [-3.35, 3.45, 2.15, 1.48, 1.12, 0.89, 0.71],
-    finalDrive: 3.7,
-    wheelRadiusM: 0.325,
-    exhaust: {
-      resonanceHz: 140,
-      bodyHz: 360,
-      rasp: 0.52,
-      rumble: 0.58,
-      intakeGain: 0.6,
-      overrunPop: 0.45,
-    },
-  },
-  {
-    id: 'v8-crossplane',
-    name: '5.0L V8 Crossplane',
-    shortName: 'V8 CP',
-    tagline: 'Classic uneven muscle-car rumble & thunder',
-    layout: 'v',
-    cylinders: 8,
-    displacementL: 5.0,
-    idleRpm: 680,
-    redlineRpm: 6800,
-    maxGaugeRpm: 8000,
-    peakTorqueNm: 610,
-    peakTorqueRpm: 4200,
-    flywheelInertia: 0.28,
-    engineBraking: 62,
-    // Uneven bank firing rhythm gives the classic crossplane lope/burble
-    firingAnglesDeg: [0, 90, 270, 180, 360, 450, 630, 540],
-    crankPinAnglesDeg: [0, 90, 270, 180, 0, 90, 270, 180],
-    bankAngleDeg: 90,
-    gearRatios: [-3.2, 3.25, 2.05, 1.42, 1.08, 0.84, 0.65],
-    finalDrive: 3.55,
-    wheelRadiusM: 0.335,
-    exhaust: {
-      resonanceHz: 92,
-      bodyHz: 220,
-      rasp: 0.48,
-      rumble: 0.92,
-      intakeGain: 0.55,
-      overrunPop: 0.8,
-    },
-  },
-  {
-    id: 'v8-flatplane',
-    name: '4.5L V8 Flatplane',
-    shortName: 'V8 FP',
-    tagline: 'Razor-sharp exotic shriek up to 9,000 RPM',
-    layout: 'v',
-    cylinders: 8,
-    displacementL: 4.5,
-    idleRpm: 950,
-    redlineRpm: 9000,
-    maxGaugeRpm: 10000,
-    peakTorqueNm: 540,
-    peakTorqueRpm: 6500,
-    flywheelInertia: 0.16,
-    engineBraking: 54,
-    firingAnglesDeg: [0, 90, 180, 270, 360, 450, 540, 630],
-    crankPinAnglesDeg: [0, 180, 180, 0, 0, 180, 180, 0],
-    bankAngleDeg: 90,
-    gearRatios: [-3.15, 3.18, 2.18, 1.6, 1.24, 0.98, 0.78],
-    finalDrive: 4.1,
-    wheelRadiusM: 0.33,
-    exhaust: {
-      resonanceHz: 170,
-      bodyHz: 460,
-      rasp: 0.82,
-      rumble: 0.48,
-      intakeGain: 0.75,
-      overrunPop: 0.75,
-    },
-  },
-  {
-    id: 'v10-exotic',
-    name: '5.2L V10 Naturally Aspirated',
-    shortName: 'V10',
-    tagline: 'F1-inspired wail with blistering rev speed',
-    layout: 'v',
-    cylinders: 10,
-    displacementL: 5.2,
-    idleRpm: 920,
-    redlineRpm: 9000,
-    maxGaugeRpm: 10000,
-    peakTorqueNm: 580,
-    peakTorqueRpm: 6600,
-    flywheelInertia: 0.17,
-    engineBraking: 58,
-    firingAnglesDeg: [0, 72, 144, 216, 288, 360, 432, 504, 576, 648],
-    crankPinAnglesDeg: [0, 72, 144, 216, 288, 0, 72, 144, 216, 288],
-    bankAngleDeg: 90,
-    gearRatios: [-3.1, 3.12, 2.12, 1.56, 1.2, 0.95, 0.76],
-    finalDrive: 4.05,
-    wheelRadiusM: 0.335,
-    exhaust: {
-      resonanceHz: 188,
-      bodyHz: 510,
-      rasp: 0.88,
-      rumble: 0.46,
-      intakeGain: 0.8,
-      overrunPop: 0.7,
-    },
-  },
-  {
-    id: 'v12-hyper',
-    name: '6.5L V12 Hypercar',
-    shortName: 'V12',
-    tagline: 'Silky 12-cylinder symphony, effortless thrust',
-    layout: 'v',
-    cylinders: 12,
-    displacementL: 6.5,
-    idleRpm: 880,
-    redlineRpm: 9200,
-    maxGaugeRpm: 10000,
-    peakTorqueNm: 720,
-    peakTorqueRpm: 6800,
-    flywheelInertia: 0.2,
-    engineBraking: 64,
-    firingAnglesDeg: [0, 60, 120, 180, 240, 300, 360, 420, 480, 540, 600, 660],
-    crankPinAnglesDeg: [0, 120, 240, 240, 120, 0, 0, 120, 240, 240, 120, 0],
-    bankAngleDeg: 65,
-    gearRatios: [-3.05, 3.0, 2.08, 1.52, 1.18, 0.94, 0.75],
-    finalDrive: 3.95,
-    wheelRadiusM: 0.34,
-    exhaust: {
-      resonanceHz: 205,
-      bodyHz: 560,
-      rasp: 0.85,
-      rumble: 0.5,
-      intakeGain: 0.82,
-      overrunPop: 0.68,
-    },
-  },
-  {
-    id: 'w16-hyper',
-    name: '8.0L W16 Hypercar',
-    shortName: 'W16',
-    tagline: 'Sixteen-cylinder seismic roar, relentless hypercar thrust',
-    layout: 'w',
-    cylinders: 16,
-    displacementL: 8.0,
-    idleRpm: 750,
-    redlineRpm: 7200,
-    maxGaugeRpm: 8000,
-    peakTorqueNm: 1250,
-    peakTorqueRpm: 4600,
-    flywheelInertia: 0.27,
-    engineBraking: 76,
-    firingAnglesDeg: [0, 45, 90, 135, 180, 225, 270, 315, 360, 405, 450, 495, 540, 585, 630, 675],
-    crankPinAnglesDeg: [0, 90, 180, 270, 0, 90, 180, 270, 0, 90, 180, 270, 0, 90, 180, 270],
-    bankAngleDeg: 90,
-    gearRatios: [-3.0, 2.92, 1.98, 1.44, 1.1, 0.86, 0.68],
-    finalDrive: 3.42,
-    wheelRadiusM: 0.355,
-    exhaust: {
-      resonanceHz: 112,
-      bodyHz: 310,
-      rasp: 0.62,
-      rumble: 0.96,
-      intakeGain: 0.9,
-      overrunPop: 0.72,
-    },
-  },
-];
+  };
+}
 
 export interface LoadPreset {
   id: string;
@@ -325,83 +417,9 @@ export interface LoadPreset {
 }
 
 export const LOAD_PRESETS: LoadPreset[] = [
+  { id: 'bike', label: 'Motorbike (190 kg)', weightKg: 190 },
   { id: 'lightweight', label: 'Track Toy (750 kg)', weightKg: 750 },
   { id: 'sports', label: 'Sports Car (1,350 kg)', weightKg: 1350 },
-  { id: 'sedan', label: 'Sedan (1,750 kg)', weightKg: 1750 },
   { id: 'suv', label: 'Heavy SUV (2,500 kg)', weightKg: 2500 },
   { id: 'truck', label: 'Loaded Truck (4,200 kg)', weightKg: 4200 },
 ];
-
-/**
- * Adapts any base engine preset to Diesel or Rotary (Wankel) characteristics.
- */
-export function getEffectivePreset(base: EnginePreset, fuelType: FuelType): EnginePreset {
-  if (fuelType === 'gasoline') return base;
-
-  if (fuelType === 'rotary') {
-    // Map cylinder presets cleanly to iconic 2-Rotor (13B), 3-Rotor (20B), and 4-Rotor (26B) Wankels
-    const rotors = base.cylinders <= 4 ? 2 : base.cylinders <= 6 ? 3 : 4;
-    const code = rotors === 2 ? '13B 1.3L 2-Rotor' : rotors === 3 ? '20B 2.0L 3-Rotor' : '26B 2.6L 4-Rotor';
-    const displacementL = rotors === 2 ? 1.3 : rotors === 3 ? 2.0 : 2.6;
-    const redlineRpm = rotors === 4 ? 10000 : 9500;
-    const peakTorqueNm = rotors === 2 ? 255 : rotors === 3 ? 410 : 610;
-    // In a 4-stroke-equivalent 720-deg cycle, each rotor fires twice (once per 360 deg eccentric shaft rev)
-    const firingAnglesDeg: number[] = [];
-    const crankPinAnglesDeg: number[] = [];
-    for (let r = 0; r < rotors; r++) {
-      const phase = (r * 360) / rotors;
-      firingAnglesDeg.push(phase, (phase + 360) % 720);
-      crankPinAnglesDeg.push(phase);
-    }
-
-    return {
-      ...base,
-      name: `${code} Bridgeport Rotary`,
-      tagline: 'Bridgeport brap-brap idle & screaming Wankel top-end',
-      layout: 'inline',
-      cylinders: rotors,
-      displacementL,
-      idleRpm: 1100,
-      redlineRpm,
-      maxGaugeRpm: 11000,
-      peakTorqueNm,
-      peakTorqueRpm: Math.round(redlineRpm * 0.74),
-      flywheelInertia: 0.11 + rotors * 0.015,
-      engineBraking: 28 + rotors * 4,
-      firingAnglesDeg,
-      crankPinAnglesDeg,
-      bankAngleDeg: 0,
-      finalDrive: 4.3,
-      exhaust: {
-        resonanceHz: rotors === 2 ? 165 : rotors === 3 ? 195 : 225,
-        bodyHz: rotors === 2 ? 540 : rotors === 3 ? 640 : 760,
-        rasp: 0.96,
-        rumble: 0.52,
-        intakeGain: 0.78,
-        overrunPop: 0.95, // Rotaries love loud afterfire pops on lift-off!
-      },
-    };
-  }
-
-  const dieselRedline = Math.min(5000, Math.max(4500, Math.round(base.redlineRpm * 0.56 / 100) * 100));
-  return {
-    ...base,
-    name: `${base.name.replace(/ Naturally Aspirated| Sport| DOHC| Hypercar/g, '')} Diesel`,
-    idleRpm: Math.max(600, Math.round(base.idleRpm * 0.8)),
-    redlineRpm: dieselRedline,
-    maxGaugeRpm: 6000,
-    peakTorqueNm: Math.round(base.peakTorqueNm * 1.45),
-    peakTorqueRpm: Math.round(dieselRedline * 0.44),
-    flywheelInertia: base.flywheelInertia * 1.55,
-    engineBraking: base.engineBraking * 1.35,
-    finalDrive: Math.round(base.finalDrive * 0.72 * 100) / 100,
-    exhaust: {
-      resonanceHz: Math.round(base.exhaust.resonanceHz * 0.68),
-      bodyHz: Math.round(base.exhaust.bodyHz * 0.64),
-      rasp: base.exhaust.rasp * 0.45,
-      rumble: Math.min(1, base.exhaust.rumble + 0.25),
-      intakeGain: base.exhaust.intakeGain * 0.75,
-      overrunPop: 0, // Diesels cut fuel cleanly with no exhaust pops
-    },
-  };
-}

@@ -1,10 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ENGINE_PRESETS,
+  CYLINDER_COUNTS,
+  DISPLACEMENT_STEPS_CC,
   LOAD_PRESETS,
-  getEffectivePreset,
+  ROTOR_COUNTS,
+  buildEngineSpec,
+  formatDisplacement,
+  getDefaultCcForCylinders,
+  getValidLayoutsForCylinders,
+  normalizeLayoutForCylinders,
+  type BoreStrokeStyle,
+  type EngineLayout,
   type EnginePreset,
   type FuelType,
+  type StrokeCycle,
 } from './sim/enginePresets';
 import {
   DrivetrainSimulator,
@@ -35,15 +44,68 @@ interface HudSnapshot {
   clutch: number;
 }
 
-const DEFAULT_PRESET = ENGINE_PRESETS[4]; // 5.0L V8 Crossplane for instant grin
+const DEFAULT_PRESET = buildEngineSpec({
+  cylinders: 8,
+  layout: 'v',
+  strokeCycle: 4,
+  displacementCc: 5000,
+  fuelType: 'gasoline',
+  boreStroke: 'square',
+});
 
 export function App() {
-  const [basePreset, setBasePreset] = useState<EnginePreset>(DEFAULT_PRESET);
+  const [cylinders, setCylinders] = useState<number>(8);
+  const [layout, setLayout] = useState<EngineLayout>('v');
+  const [strokeCycle, setStrokeCycle] = useState<StrokeCycle>(4);
+  const [boreStroke, setBoreStroke] = useState<BoreStrokeStyle>('square');
+  const [displacementCc, setDisplacementCc] = useState<number>(5000);
   const [fuelType, setFuelType] = useState<FuelType>('gasoline');
+
   const preset = useMemo(
-    () => getEffectivePreset(basePreset, fuelType),
-    [basePreset, fuelType]
+    () =>
+      buildEngineSpec({
+        cylinders,
+        layout,
+        strokeCycle: fuelType === 'rotary' ? 2 : strokeCycle,
+        displacementCc,
+        fuelType,
+        boreStroke,
+      }),
+    [boreStroke, cylinders, displacementCc, fuelType, layout, strokeCycle]
   );
+
+  const validLayouts = useMemo(() => getValidLayoutsForCylinders(cylinders), [cylinders]);
+  const displacementIdx = useMemo(() => {
+    const idx = DISPLACEMENT_STEPS_CC.indexOf(
+      displacementCc as (typeof DISPLACEMENT_STEPS_CC)[number]
+    );
+    return idx >= 0 ? idx : 8;
+  }, [displacementCc]);
+
+  const handleSelectCylinders = (nextCyl: number) => {
+    void ensureAudioStarted();
+    setCylinders(nextCyl);
+    setLayout((prev) => normalizeLayoutForCylinders(nextCyl, prev));
+    setDisplacementCc(getDefaultCcForCylinders(nextCyl, fuelType));
+  };
+
+  const handleSelectFuelType = (nextFuel: FuelType) => {
+    void ensureAudioStarted();
+    setFuelType(nextFuel);
+    if (nextFuel === 'rotary') {
+      const nextRotors = cylinders <= 4 ? Math.min(4, Math.max(1, cylinders)) : cylinders <= 6 ? 3 : 4;
+      setCylinders(nextRotors);
+      setStrokeCycle(2);
+      setDisplacementCc(getDefaultCcForCylinders(nextRotors, 'rotary'));
+    } else if (fuelType === 'rotary') {
+      // Leaving rotary -> restore sensible piston default
+      const nextCyl = cylinders === 1 ? 1 : cylinders === 2 ? 4 : cylinders === 3 ? 6 : 8;
+      setCylinders(nextCyl);
+      setLayout(normalizeLayoutForCylinders(nextCyl, nextCyl >= 6 ? 'v' : 'inline'));
+      setStrokeCycle(4);
+      setDisplacementCc(getDefaultCcForCylinders(nextCyl, nextFuel));
+    }
+  };
   const [carWeightKg, setCarWeightKg] = useState<number>(1350);
   const [roadGradePct, setRoadGradePct] = useState<number>(0);
   const [gearCount, setGearCount] = useState<GearCount>(6);
@@ -775,50 +837,202 @@ export function App() {
 
         {/* Engine & Load Configurator + Keyboard Legend */}
         <div className="bottom-grid">
-          {/* Engine Cylinder Selector */}
+          {/* Engine Builder */}
           <section className="panel-card" aria-label="Engine Configuration">
             <div className="panel-header">
-              <h2>Engine &amp; Cylinders</h2>
+              <h2>Engine Builder</h2>
               <span className="badge">
-                {preset.cylinders} {fuelType === 'rotary' ? 'Rotors' : 'Cyl'} ·{' '}
-                {preset.displacementL.toFixed(1)}L · {preset.peakTorqueNm} Nm
+                {preset.shortName} · {formatDisplacement(preset.displacementCc)} ·{' '}
+                {preset.peakTorqueNm} Nm
               </span>
             </div>
 
-            <div className="engine-grid" role="radiogroup" aria-label="Select engine configuration">
-              {ENGINE_PRESETS.map((item) => {
-                const selected = item.id === basePreset.id;
-                const displayItem = getEffectivePreset(item, fuelType);
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    className={`engine-chip ${selected ? 'is-selected' : ''}`}
-                    onClick={() => {
-                      void ensureAudioStarted();
-                      setBasePreset(item);
-                    }}
-                  >
-                    <span className="engine-chip-title">{item.shortName}</span>
-                    <span className="engine-chip-sub">
-                      {item.displacementL.toFixed(1)}L · {(displayItem.redlineRpm / 1000).toFixed(1)}k
-                    </span>
-                  </button>
-                );
-              })}
+            {/* Cylinder / Rotor Count */}
+            <div className="slider-group">
+              <div className="slider-row">
+                <span>{fuelType === 'rotary' ? 'Rotors' : 'Cylinders'}</span>
+                <span className="slider-value">
+                  {preset.cylinders} {fuelType === 'rotary' ? 'Rotor' : 'Cyl'} ·{' '}
+                  {(preset.redlineRpm / 1000).toFixed(1)}k Redline
+                </span>
+              </div>
+              <div
+                className="cyl-grid"
+                role="radiogroup"
+                aria-label={fuelType === 'rotary' ? 'Select rotor count' : 'Select cylinder count'}
+              >
+                {(fuelType === 'rotary' ? ROTOR_COUNTS : CYLINDER_COUNTS).map((count) => {
+                  const selected = cylinders === count;
+                  return (
+                    <button
+                      key={count}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      className={`mini-pill cyl-pill ${selected ? 'is-active' : ''}`}
+                      onClick={() => handleSelectCylinders(count)}
+                    >
+                      {count}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            <div className="slider-group" style={{ marginTop: 14 }}>
+            {/* Layout + Stroke Cycle */}
+            <div className="builder-two-col">
+              <div className="slider-group">
+                <div className="slider-row">
+                  <span>Layout</span>
+                  <span className="slider-value">
+                    {fuelType === 'rotary' ? 'Wankel (Locked)' : layout.toUpperCase()}
+                  </span>
+                </div>
+                <div className="preset-chips" role="radiogroup" aria-label="Engine layout">
+                  {(
+                    [
+                      { id: 'inline', label: 'Inline' },
+                      { id: 'v', label: 'V' },
+                      { id: 'w', label: 'W' },
+                      { id: 'boxer', label: 'Boxer' },
+                    ] as const
+                  ).map((opt) => {
+                    const disabled = fuelType === 'rotary' || !validLayouts.includes(opt.id);
+                    const selected = fuelType !== 'rotary' && preset.layout === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        disabled={disabled}
+                        className={`mini-pill ${selected ? 'is-active' : ''}`}
+                        onClick={() => {
+                          void ensureAudioStarted();
+                          setLayout(opt.id);
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="slider-group">
+                <div className="slider-row">
+                  <span>Cycle</span>
+                  <span className="slider-value">
+                    {fuelType === 'rotary'
+                      ? '2-Stroke (Locked)'
+                      : `${strokeCycle}-Stroke`}
+                  </span>
+                </div>
+                <div className="preset-chips" role="radiogroup" aria-label="Engine stroke cycle">
+                  {([4, 2] as const).map((st) => {
+                    const lockedRotary = fuelType === 'rotary';
+                    const selected = (lockedRotary ? 2 : strokeCycle) === st;
+                    return (
+                      <button
+                        key={st}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        disabled={lockedRotary && st === 4}
+                        className={`mini-pill ${selected ? 'is-active' : ''}`}
+                        onClick={() => {
+                          void ensureAudioStarted();
+                          setStrokeCycle(st);
+                        }}
+                      >
+                        {st}-Stroke
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="slider-group">
+                <div className="slider-row">
+                  <span>Bore × Stroke</span>
+                  <span className="slider-value">
+                    {fuelType === 'rotary'
+                      ? 'Wankel Chamber'
+                      : `${preset.boreMm} × ${preset.strokeMm} mm`}
+                  </span>
+                </div>
+                <div className="preset-chips" role="radiogroup" aria-label="Bore and stroke geometry">
+                  {(
+                    [
+                      { id: 'oversquare', label: 'Oversquare (Big Bore)' },
+                      { id: 'square', label: 'Square' },
+                      { id: 'undersquare', label: 'Long Stroke' },
+                    ] as const
+                  ).map((opt) => {
+                    const lockedRotary = fuelType === 'rotary';
+                    const selected = !lockedRotary && boreStroke === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        disabled={lockedRotary}
+                        className={`mini-pill ${selected ? 'is-active' : ''}`}
+                        onClick={() => {
+                          void ensureAudioStarted();
+                          setBoreStroke(opt.id);
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Displacement (CC / L) */}
+            <div className="slider-group" style={{ marginTop: 10 }}>
+              <div className="slider-row">
+                <label htmlFor="displacement-slider">Displacement (CC / Liters)</label>
+                <span className="slider-value">
+                  {formatDisplacement(displacementCc)} (
+                  {Math.round(displacementCc / Math.max(1, preset.cylinders))}cc/
+                  {fuelType === 'rotary' ? 'rotor' : 'cyl'})
+                </span>
+              </div>
+              <input
+                id="displacement-slider"
+                type="range"
+                min={0}
+                max={DISPLACEMENT_STEPS_CC.length - 1}
+                step={1}
+                value={displacementIdx}
+                aria-valuetext={formatDisplacement(displacementCc)}
+                style={
+                  {
+                    '--control-value': displacementIdx,
+                    '--attr-min': 0,
+                    '--attr-max': DISPLACEMENT_STEPS_CC.length - 1,
+                  } as React.CSSProperties
+                }
+                onChange={(e) => {
+                  void ensureAudioStarted();
+                  const nextCc = DISPLACEMENT_STEPS_CC[Number(e.target.value)] ?? 2000;
+                  setDisplacementCc(nextCc);
+                }}
+              />
+            </div>
+
+            <div className="slider-group" style={{ marginTop: 10 }}>
               <div className="slider-row">
                 <span>Engine / Fuel Type</span>
                 <span className="slider-value">
                   {fuelType === 'gasoline'
-                    ? 'Gasoline (Piston)'
+                    ? 'Gasoline'
                     : fuelType === 'diesel'
-                      ? 'Diesel (High Torque · Clatter)'
-                      : 'Rotary Wankel (Brap-Brap!)'}
+                      ? 'Diesel (Clatter)'
+                      : 'Rotary (Brap-Brap!)'}
                 </span>
               </div>
               <div className="preset-chips" role="radiogroup" aria-label="Select engine or fuel type">
@@ -835,10 +1049,7 @@ export function App() {
                     role="radio"
                     aria-checked={fuelType === opt.id}
                     className={`mini-pill ${fuelType === opt.id ? 'is-active' : ''}`}
-                    onClick={() => {
-                      void ensureAudioStarted();
-                      setFuelType(opt.id);
-                    }}
+                    onClick={() => handleSelectFuelType(opt.id)}
                   >
                     {opt.label}
                   </button>
@@ -965,7 +1176,7 @@ export function App() {
               <input
                 id="weight-slider"
                 type="range"
-                min={500}
+                min={150}
                 max={5000}
                 step={50}
                 value={carWeightKg}
@@ -973,7 +1184,7 @@ export function App() {
                 style={
                   {
                     '--control-value': carWeightKg,
-                    '--attr-min': 500,
+                    '--attr-min': 150,
                     '--attr-max': 5000,
                   } as React.CSSProperties
                 }

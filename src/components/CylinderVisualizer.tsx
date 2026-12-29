@@ -178,12 +178,17 @@ export function CylinderVisualizer({
         return;
       }
 
-      const boreW = Math.min(44, slotW * 0.68);
+      const boreScale =
+        preset.boreStroke === 'oversquare' ? 1.22 : preset.boreStroke === 'undersquare' ? 0.8 : 1.0;
+      const strokeScale =
+        preset.boreStroke === 'oversquare' ? 0.76 : preset.boreStroke === 'undersquare' ? 1.24 : 1.0;
+
+      const boreW = Math.min(54, slotW * 0.66 * boreScale, slotW - 4);
       const chamberTop = 26;
       const crankY = height - 34;
-      const crankR = Math.min(20, (crankY - chamberTop) * 0.16);
-      const rodLen = Math.max(30, (crankY - chamberTop) * 0.44);
-      const pistonH = Math.min(18, boreW * 0.5);
+      const crankR = Math.min(24, (crankY - chamberTop) * 0.155 * strokeScale);
+      const rodLen = Math.max(28, (crankY - chamberTop) * (preset.boreStroke === 'undersquare' ? 0.46 : 0.42));
+      const pistonH = Math.min(18, Math.max(10, boreW * 0.45));
 
       // Crankshaft centerline bar
       ctx.beginPath();
@@ -196,13 +201,12 @@ export function CylinderVisualizer({
       for (let i = 0; i < n; i++) {
         const cx = padX + slotW * (i + 0.5);
         const fireDeg = preset.firingAnglesDeg[i] ?? 0;
+        const isTwoStroke = preset.strokeCycle === 2;
+        const cycleSpan = isTwoStroke ? 360 : 720;
 
-        // 4-stroke cycle position relative to ignition (0..720 deg):
-        // 0..180 = Power stroke (expansion after spark!)
-        // 180..360 = Exhaust stroke
-        // 360..540 = Intake stroke
-        // 540..720 = Compression stroke
-        const cycleDeg = ((crankAngle - fireDeg) % 720 + 720) % 720;
+        // 4-stroke: 0..180 PWR, 180..360 EXH, 360..540 INT, 540..720 CMP
+        // 2-stroke: 0..180 PWR/EXH, 180..360 INT/CMP (fires every revolution!)
+        const cycleDeg = ((crankAngle - fireDeg) % cycleSpan + cycleSpan) % cycleSpan;
         const thetaRad = (cycleDeg * Math.PI) / 180;
 
         // Crank pin position (TDC at cycleDeg = 0 and 360)
@@ -237,17 +241,22 @@ export function CylinderVisualizer({
           grad.addColorStop(0.35, `rgba(249, 115, 22, ${Math.min(0.9, alpha * 0.95)})`);
           grad.addColorStop(1, `rgba(220, 38, 38, ${alpha * 0.45})`);
           fillStyle = grad as unknown as string;
+        } else if (isTwoStroke) {
+          // 2-stroke compression & scavenging stroke (180..360)
+          strokeLabel = 'CMP';
+          const comp = (cycleDeg - 180) / 180;
+          fillStyle = `rgba(251, 191, 36, ${0.12 + comp * 0.34})`;
         } else if (cycleDeg < 360) {
-          // Exhaust stroke
+          // 4-stroke Exhaust stroke
           strokeLabel = 'EXH';
           const fade = 1 - (cycleDeg - 180) / 180;
           fillStyle = `rgba(148, 163, 184, ${0.12 + fade * 0.22})`;
         } else if (cycleDeg < 540) {
-          // Intake stroke
+          // 4-stroke Intake stroke
           strokeLabel = 'INT';
           fillStyle = `rgba(56, 189, 248, ${0.14 + state.engineLoad * 0.2})`;
         } else {
-          // Compression stroke
+          // 4-stroke Compression stroke
           strokeLabel = 'CMP';
           const comp = (cycleDeg - 540) / 180;
           fillStyle = `rgba(251, 191, 36, ${0.12 + comp * 0.34})`;

@@ -439,7 +439,7 @@ export class DrivetrainSimulator {
 
     // 6. Couple engine to wheels & integrate vehicle motion
     const totalRatio = gearRatio * p.finalDrive;
-    const mass = Math.max(400, controls.carWeightKg);
+    const mass = Math.max(120, controls.carWeightKg);
 
     // Resistive forces on the car
     const speedSign = s.speedMs >= 0 ? 1 : -1;
@@ -538,7 +538,7 @@ export class DrivetrainSimulator {
 
   private stepVehicleFreeRoll(dt: number, controls: SimControls): void {
     const s = this.state;
-    const mass = Math.max(400, controls.carWeightKg);
+    const mass = Math.max(120, controls.carWeightKg);
     const speedSign = s.speedMs >= 0 ? 1 : -1;
     const aeroDrag = 0.5 * AIR_DENSITY * DRAG_AREA_CDA * s.speedMs * s.speedMs * speedSign;
     const rollingDrag =
