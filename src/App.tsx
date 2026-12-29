@@ -31,6 +31,7 @@ import { CylinderVisualizer } from './components/CylinderVisualizer';
 
 interface HudSnapshot {
   gear: number;
+  activeGearRatio: number;
   horsepower: number;
   torqueNm: number;
   engineLoad: number;
@@ -122,6 +123,7 @@ export function App() {
 
   const [hud, setHud] = useState<HudSnapshot>({
     gear: 0,
+    activeGearRatio: 0,
     horsepower: 0,
     torqueNm: 0,
     engineLoad: 0.08,
@@ -383,6 +385,7 @@ export function App() {
           const st = sim.state;
           setHud({
             gear: st.gear,
+            activeGearRatio: st.activeGearRatio,
             horsepower: Math.round(st.horsepower),
             torqueNm: Math.round(st.torqueNm),
             engineLoad: st.engineLoad,
@@ -448,7 +451,8 @@ export function App() {
 
   // Shift-light LED progress (8 LEDs from 65% to 98% of redline)
   const rpmRatio = hud.rpm / preset.redlineRpm;
-  const activeRatio = getGearRatio(preset, hud.gear, gearCount);
+  const activeRatio =
+    shiftMode === 'cvt' ? hud.activeGearRatio : getGearRatio(preset, hud.gear, gearCount);
 
   return (
     <div className="app-shell">
@@ -563,7 +567,13 @@ export function App() {
             {/* Center Gear & Pedals Tower */}
             <div className="center-tower">
               <div className="gear-module">
-                <span className="micro-label">GEAR ({gearCount}-SPEED)</span>
+                <span className="micro-label">
+                  {shiftMode === 'cvt'
+                    ? 'GEAR (CVT)'
+                    : shiftMode === 'auto'
+                      ? `AUTO (${gearCount}-SPD)`
+                      : `GEAR (${gearCount}-SPEED)`}
+                </span>
                 <div className="gear-row">
                   <button
                     type="button"
@@ -589,7 +599,7 @@ export function App() {
                     } ${hud.shiftLight ? 'is-shift' : ''}`}
                     aria-live="polite"
                   >
-                    {formatGearLabel(hud.gear)}
+                    {formatGearLabel(hud.gear, shiftMode)}
                   </div>
                   <button
                     type="button"
@@ -660,7 +670,7 @@ export function App() {
 
               {/* Interactive Pedals (multi-touch + analog vertical slide!) */}
               <div className="pedals-row">
-                {shiftMode !== 'dct' && (
+                {(shiftMode === 'manual-assist' || shiftMode === 'manual') && (
                   <button
                     type="button"
                     className={`pedal pedal-clutch ${hud.clutch > 0.1 ? 'is-pressed' : ''}`}
@@ -1137,21 +1147,27 @@ export function App() {
 
             <div className="slider-group">
               <div className="slider-row">
-                <span>Clutch / Shift Style</span>
+                <span>Transmission / Shift Style</span>
                 <span className="slider-value">
                   {shiftMode === 'manual-assist'
                     ? 'Manual Assist (Lift & Clutch)'
                     : shiftMode === 'dct'
-                      ? 'DCT (Instant)'
-                      : 'Full Manual (Key C)'}
+                      ? 'DCT (Instant Paddle)'
+                      : shiftMode === 'manual'
+                        ? 'Full Manual (Key C)'
+                        : shiftMode === 'auto'
+                          ? 'Full Auto (AT)'
+                          : 'CVT (Stepless Pulley)'}
                 </span>
               </div>
-              <div className="preset-chips" role="radiogroup" aria-label="Clutch and shift style">
+              <div className="preset-chips" role="radiogroup" aria-label="Transmission and shift style">
                 {(
                   [
                     { id: 'manual-assist', label: 'Manual Assist' },
-                    { id: 'dct', label: 'DCT (Instant)' },
+                    { id: 'dct', label: 'DCT' },
                     { id: 'manual', label: 'Full Manual' },
+                    { id: 'auto', label: 'Auto (AT)' },
+                    { id: 'cvt', label: 'CVT' },
                   ] as const
                 ).map((opt) => (
                   <button
@@ -1160,7 +1176,13 @@ export function App() {
                     role="radio"
                     aria-checked={shiftMode === opt.id}
                     className={`mini-pill ${shiftMode === opt.id ? 'is-active' : ''}`}
-                    onClick={() => setShiftMode(opt.id)}
+                    onClick={() => {
+                      setShiftMode(opt.id);
+                      // If switching to CVT/Auto while in Neutral at rest, stay in N so user can rev or tap + into D
+                      if (opt.id === 'cvt' && simRef.current && simRef.current.state.gear > 1) {
+                        simRef.current.setGear(1);
+                      }
+                    }}
                   >
                     {opt.label}
                   </button>

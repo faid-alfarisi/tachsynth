@@ -1,7 +1,7 @@
 import type { EnginePreset } from './enginePresets';
 
 export type ForcedInductionMode = 'na' | 'turbo' | 'supercharger';
-export type ShiftMode = 'dct' | 'manual-assist' | 'manual';
+export type ShiftMode = 'manual-assist' | 'dct' | 'manual' | 'auto' | 'cvt';
 
 export interface SimControls {
   throttle: number; // 0..1
@@ -25,6 +25,7 @@ export interface SimState {
   engineLoad: number; // 0..1 effective load for audio
   effectiveThrottle: number; // 0..1 actual throttle after shift lift-off
   effectiveClutch: number; // 0..1 (0 = engaged, 1 = disengaged)
+  activeGearRatio: number; // Current effective transmission ratio (live pulley ratio in CVT)
   isShifting: boolean;
   revLimiterCut: boolean;
   overrun: number; // 0..1 off-throttle deceleration intensity
@@ -55,6 +56,7 @@ export function createInitialSimState(preset: EnginePreset): SimState {
     engineLoad: 0.08,
     effectiveThrottle: 0,
     effectiveClutch: 1,
+    activeGearRatio: 0,
     isShifting: false,
     revLimiterCut: false,
     overrun: 0,
@@ -130,9 +132,11 @@ export function getMaxGear(gearCount: GearCount = 6): number {
   return gearCount;
 }
 
-export function formatGearLabel(gear: number): string {
+export function formatGearLabel(gear: number, shiftMode: ShiftMode = 'manual-assist'): string {
   if (gear === -1) return 'R';
   if (gear === 0) return 'N';
+  if (shiftMode === 'cvt') return 'D';
+  if (shiftMode === 'auto') return `D${gear}`;
   return String(gear);
 }
 
@@ -158,6 +162,10 @@ export class DrivetrainSimulator {
   private shiftTimer = 0;
   private pendingGear: number | null = null;
   private shiftDirection: 1 | -1 = 1;
+
+  // Automatic (AT) cooldown & CVT stepless pulley ratio
+  private autoShiftCooldown = 0;
+  private cvtRatio = 3.4;
 
   constructor(preset: EnginePreset, gearCount: GearCount = 6) {
     this.preset = preset;
@@ -224,11 +232,34 @@ export class DrivetrainSimulator {
   }
 
   public shiftUp(shiftMode: ShiftMode = 'dct'): boolean {
+    if (shiftMode === 'cvt' || shiftMode === 'auto') {
+      // In Auto/CVT, + shifts R -> N -> D (1)
+      if (this.state.gear < 1) {
+        this.cancelShift();
+        this.state.gear += 1;
+        return true;
+      }
+      if (shiftMode === 'cvt') return false;
+    }
     const baseGear = this.pendingGear ?? this.state.gear;
     return this.requestGearChange(baseGear + 1, shiftMode);
   }
 
   public shiftDown(shiftMode: ShiftMode = 'dct'): boolean {
+    if (shiftMode === 'cvt') {
+      // In CVT, - shifts D (1) -> N -> R
+      if (this.state.gear >= 1) {
+        this.cancelShift();
+        this.state.gear = 0;
+        return true;
+      }
+      if (this.state.gear === 0 && this.state.speedMs <= 1.5) {
+        this.cancelShift();
+        this.state.gear = -1;
+        return true;
+      }
+      return false;
+    }
     const baseGear = this.pendingGear ?? this.state.gear;
     return this.requestGearChange(baseGear - 1, shiftMode);
   }
@@ -243,6 +274,8 @@ export class DrivetrainSimulator {
 
   public resetVehicle(): void {
     this.cancelShift();
+    this.autoShiftCooldown = 0;
+    this.cvtRatio = 3.4;
     this.state = createInitialSimState(this.preset);
     this.limiterTimer = 0;
   }
@@ -412,8 +445,51 @@ export class DrivetrainSimulator {
       (1 - progressiveThrottle * 0.65);
     const netEngineTorque = combustionTorque - frictionTorque;
 
-    // 5. Effective clutch engagement (0 = locked, 1 = disengaged)
-    const gearRatio = getGearRatio(p, s.gear, this.gearCount);
+    // 5. Effective gear ratio (standard stepped gear OR continuous CVT pulley) & Auto (AT) shifting
+    if (this.autoShiftCooldown > 0) {
+      this.autoShiftCooldown = Math.max(0, this.autoShiftCooldown - dt);
+    }
+
+    if (controls.shiftMode === 'auto' && s.gear >= 1 && this.autoShiftCooldown <= 0) {
+      const maxGear = getMaxGear(this.gearCount);
+      // Shift points adapt dynamically to throttle: light throttle shifts early, full throttle holds near redline
+      const upshiftRpm =
+        p.idleRpm + (p.redlineRpm - p.idleRpm) * (0.34 + 0.61 * Math.pow(driverThrottle, 0.75));
+      const downshiftRpm =
+        p.idleRpm + (p.redlineRpm - p.idleRpm) * (0.14 + 0.3 * Math.pow(driverThrottle, 1.1));
+
+      if (s.gear < maxGear && s.rpm >= upshiftRpm && driverThrottle > 0.05) {
+        s.gear += 1;
+        this.autoShiftCooldown = 0.42;
+      } else if (s.gear > 1 && s.rpm <= downshiftRpm) {
+        s.gear -= 1;
+        this.autoShiftCooldown = 0.38;
+      }
+    }
+
+    let gearRatio = getGearRatio(p, s.gear, this.gearCount);
+
+    if (controls.shiftMode === 'cvt' && s.gear >= 1) {
+      // Continuously Variable Transmission (CVT):
+      // Smoothly varies pulley ratio (3.85:1 low -> 0.48:1 tall overdrive) to pin engine at optimal RPM!
+      const minCvtRatio = 0.48;
+      const maxCvtRatio = 3.85;
+      const targetCvtRpm =
+        p.idleRpm +
+        (p.redlineRpm * 0.9 - p.idleRpm) * Math.pow(Math.max(0, driverThrottle), 0.72);
+      const wheelRpmNow = (Math.max(0.4, Math.abs(s.speedMs)) / (2 * Math.PI * p.wheelRadiusM)) * 60;
+      const idealRatio = targetCvtRpm / Math.max(1, wheelRpmNow * p.finalDrive);
+      const clampedTargetRatio = Math.max(minCvtRatio, Math.min(maxCvtRatio, idealRatio));
+      // Smooth hydraulic pulley sweep
+      this.cvtRatio += (clampedTargetRatio - this.cvtRatio) * Math.min(1, dt * 4.5);
+      gearRatio = this.cvtRatio;
+    } else if (controls.shiftMode !== 'cvt') {
+      this.cvtRatio = 3.4;
+    }
+
+    s.activeGearRatio = gearRatio;
+
+    // Effective clutch / torque converter engagement (0 = locked, 1 = disengaged)
     let effectiveClutch = Math.max(controls.clutch, assistClutchOverride);
     if (s.gear === 0) {
       effectiveClutch = 1;
