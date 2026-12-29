@@ -93,6 +93,9 @@ export function App() {
     throttle: 0,
     brake: 0,
     clutch: 0,
+    throttleId: -1,
+    brakeId: -1,
+    clutchId: -1,
   });
   const controlsRef = useRef<SimControls>({
     throttle: 0,
@@ -249,6 +252,9 @@ export function App() {
       pointerPedalsRef.current.throttle = 0;
       pointerPedalsRef.current.brake = 0;
       pointerPedalsRef.current.clutch = 0;
+      pointerPedalsRef.current.throttleId = -1;
+      pointerPedalsRef.current.brakeId = -1;
+      pointerPedalsRef.current.clutchId = -1;
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -500,7 +506,16 @@ export function App() {
                   <button
                     type="button"
                     className="paddle-btn"
-                    onClick={handleShiftDown}
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      handleShiftDown();
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleShiftDown();
+                      }
+                    }}
                     title="Gear Down (Q or Ctrl)"
                     aria-label="Shift gear down"
                   >
@@ -517,7 +532,16 @@ export function App() {
                   <button
                     type="button"
                     className="paddle-btn"
-                    onClick={handleShiftUp}
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      handleShiftUp();
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleShiftUp();
+                      }
+                    }}
                     title="Gear Up (E or Shift)"
                     aria-label="Shift gear up"
                   >
@@ -525,7 +549,20 @@ export function App() {
                   </button>
                 </div>
                 <div className="gear-meta">
-                  <button type="button" className="mini-pill" onClick={handleSetNeutral}>
+                  <button
+                    type="button"
+                    className="mini-pill"
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      handleSetNeutral();
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleSetNeutral();
+                      }
+                    }}
+                  >
                     Neutral (N)
                   </button>
                   <span className="ratio-tag">
@@ -566,15 +603,23 @@ export function App() {
                     type="button"
                     className={`pedal pedal-clutch ${hud.clutch > 0.1 ? 'is-pressed' : ''}`}
                     onPointerDown={(e) => {
+                      e.preventDefault();
                       e.currentTarget.setPointerCapture(e.pointerId);
                       void ensureAudioStarted();
+                      pointerPedalsRef.current.clutchId = e.pointerId;
                       pointerPedalsRef.current.clutch = 1;
                     }}
-                    onPointerUp={() => {
-                      pointerPedalsRef.current.clutch = 0;
+                    onPointerUp={(e) => {
+                      if (pointerPedalsRef.current.clutchId === e.pointerId) {
+                        pointerPedalsRef.current.clutchId = -1;
+                        pointerPedalsRef.current.clutch = 0;
+                      }
                     }}
-                    onPointerCancel={() => {
-                      pointerPedalsRef.current.clutch = 0;
+                    onPointerCancel={(e) => {
+                      if (pointerPedalsRef.current.clutchId === e.pointerId) {
+                        pointerPedalsRef.current.clutchId = -1;
+                        pointerPedalsRef.current.clutch = 0;
+                      }
                     }}
                   >
                     <span
@@ -590,20 +635,28 @@ export function App() {
                   type="button"
                   className={`pedal pedal-brake ${hud.brake > 0.1 ? 'is-pressed' : ''}`}
                   onPointerDown={(e) => {
+                    e.preventDefault();
                     e.currentTarget.setPointerCapture(e.pointerId);
                     void ensureAudioStarted();
+                    pointerPedalsRef.current.brakeId = e.pointerId;
                     pointerPedalsRef.current.brake = getPedalAmount(e.currentTarget, e.clientY);
                   }}
                   onPointerMove={(e) => {
-                    if (pointerPedalsRef.current.brake > 0) {
+                    if (pointerPedalsRef.current.brakeId === e.pointerId) {
                       pointerPedalsRef.current.brake = getPedalAmount(e.currentTarget, e.clientY);
                     }
                   }}
-                  onPointerUp={() => {
-                    pointerPedalsRef.current.brake = 0;
+                  onPointerUp={(e) => {
+                    if (pointerPedalsRef.current.brakeId === e.pointerId) {
+                      pointerPedalsRef.current.brakeId = -1;
+                      pointerPedalsRef.current.brake = 0;
+                    }
                   }}
-                  onPointerCancel={() => {
-                    pointerPedalsRef.current.brake = 0;
+                  onPointerCancel={(e) => {
+                    if (pointerPedalsRef.current.brakeId === e.pointerId) {
+                      pointerPedalsRef.current.brakeId = -1;
+                      pointerPedalsRef.current.brake = 0;
+                    }
                   }}
                 >
                   <span
@@ -618,20 +671,28 @@ export function App() {
                   type="button"
                   className={`pedal pedal-gas ${hud.throttle > 0.1 ? 'is-pressed' : ''}`}
                   onPointerDown={(e) => {
+                    e.preventDefault();
                     e.currentTarget.setPointerCapture(e.pointerId);
                     void ensureAudioStarted();
+                    pointerPedalsRef.current.throttleId = e.pointerId;
                     pointerPedalsRef.current.throttle = getPedalAmount(e.currentTarget, e.clientY);
                   }}
                   onPointerMove={(e) => {
-                    if (pointerPedalsRef.current.throttle > 0) {
+                    if (pointerPedalsRef.current.throttleId === e.pointerId) {
                       pointerPedalsRef.current.throttle = getPedalAmount(e.currentTarget, e.clientY);
                     }
                   }}
-                  onPointerUp={() => {
-                    pointerPedalsRef.current.throttle = 0;
+                  onPointerUp={(e) => {
+                    if (pointerPedalsRef.current.throttleId === e.pointerId) {
+                      pointerPedalsRef.current.throttleId = -1;
+                      pointerPedalsRef.current.throttle = 0;
+                    }
                   }}
-                  onPointerCancel={() => {
-                    pointerPedalsRef.current.throttle = 0;
+                  onPointerCancel={(e) => {
+                    if (pointerPedalsRef.current.throttleId === e.pointerId) {
+                      pointerPedalsRef.current.throttleId = -1;
+                      pointerPedalsRef.current.throttle = 0;
+                    }
                   }}
                 >
                   <span

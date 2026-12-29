@@ -40,12 +40,12 @@ class EngineAudioProcessor extends AudioWorkletProcessor {
     this.knockLow = 0;
     this.knockBand = 0;
 
-    // Per-cylinder pulse envelopes (up to 12 cylinders)
-    this.cylEnv = new Float32Array(12);
-    this.cylPhase = new Float32Array(12);
-    this.cylBankGain = new Float32Array(12);
-    this.cylJitter = new Float32Array(12);
-    for (let i = 0; i < 12; i++) {
+    // Per-cylinder pulse envelopes (up to 16 cylinders for W16)
+    this.cylEnv = new Float32Array(16);
+    this.cylPhase = new Float32Array(16);
+    this.cylBankGain = new Float32Array(16);
+    this.cylJitter = new Float32Array(16);
+    for (let i = 0; i < 16; i++) {
       this.cylBankGain[i] = 1.0;
       this.cylJitter[i] = 1.0;
     }

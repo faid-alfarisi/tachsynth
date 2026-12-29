@@ -299,6 +299,8 @@ body {
   font-size: 1.35rem;
   font-weight: 700;
   cursor: pointer;
+  user-select: none;
+  touch-action: none;
   display: grid;
   place-items: center;
   transition: background 0.12s, transform 0.08s;
@@ -729,6 +731,8 @@ input[type='range']:focus-visible {
   padding: 5px 8px;
   border-radius: 7px;
   cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
   transition: background 0.12s, color 0.12s, border-color 0.12s;
 }
 

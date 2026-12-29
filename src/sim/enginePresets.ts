@@ -1,4 +1,4 @@
-export type EngineLayout = 'inline' | 'v';
+export type EngineLayout = 'inline' | 'v' | 'w';
 export type FuelType = 'gasoline' | 'diesel' | 'rotary';
 
 export interface ExhaustProfile {
@@ -284,6 +284,36 @@ export const ENGINE_PRESETS: EnginePreset[] = [
       rumble: 0.5,
       intakeGain: 0.82,
       overrunPop: 0.68,
+    },
+  },
+  {
+    id: 'w16-hyper',
+    name: '8.0L W16 Hypercar',
+    shortName: 'W16',
+    tagline: 'Sixteen-cylinder seismic roar, relentless hypercar thrust',
+    layout: 'w',
+    cylinders: 16,
+    displacementL: 8.0,
+    idleRpm: 750,
+    redlineRpm: 7200,
+    maxGaugeRpm: 8000,
+    peakTorqueNm: 1250,
+    peakTorqueRpm: 4600,
+    flywheelInertia: 0.27,
+    engineBraking: 76,
+    firingAnglesDeg: [0, 45, 90, 135, 180, 225, 270, 315, 360, 405, 450, 495, 540, 585, 630, 675],
+    crankPinAnglesDeg: [0, 90, 180, 270, 0, 90, 180, 270, 0, 90, 180, 270, 0, 90, 180, 270],
+    bankAngleDeg: 90,
+    gearRatios: [-3.0, 2.92, 1.98, 1.44, 1.1, 0.86, 0.68],
+    finalDrive: 3.42,
+    wheelRadiusM: 0.355,
+    exhaust: {
+      resonanceHz: 112,
+      bodyHz: 310,
+      rasp: 0.62,
+      rumble: 0.96,
+      intakeGain: 0.9,
+      overrunPop: 0.72,
     },
   },
 ];
