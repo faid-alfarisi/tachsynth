@@ -423,3 +423,44 @@ export const LOAD_PRESETS: LoadPreset[] = [
   { id: 'suv', label: 'Heavy SUV (2,500 kg)', weightKg: 2500 },
   { id: 'truck', label: 'Loaded Truck (4,200 kg)', weightKg: 4200 },
 ];
+
+/**
+ * Authentic NHRA Top Fuel Dragster spec:
+ * 8.2L (500 cu in) Supercharged Nitromethane V8, ~11,000 HP,
+ * Direct-Drive 1-speed (no multi-gear transmission), 36" rear slicks.
+ */
+export const TOP_FUEL_DRAGSTER_PRESET: EnginePreset = {
+  id: 'top-fuel-dragster',
+  name: '8.2L Top Fuel Nitromethane V8',
+  shortName: 'TF V8',
+  tagline: '11,000 HP blown nitromethane V8 · Direct-drive centrifugal clutch · 0–530 km/h in <4s',
+  layout: 'v',
+  strokeCycle: 4,
+  boreStroke: 'oversquare',
+  boreMm: 106.4,
+  strokeMm: 114.3,
+  cylinders: 8,
+  displacementCc: 8200,
+  displacementL: 8.2,
+  idleRpm: 2300,
+  redlineRpm: 8600,
+  maxGaugeRpm: 10000,
+  peakTorqueNm: 7600, // With supercharger boost multiplier -> ~11,000+ HP at 8,000 RPM!
+  peakTorqueRpm: 6800,
+  flywheelInertia: 0.45,
+  engineBraking: 110,
+  firingAnglesDeg: [0, 90, 270, 180, 360, 450, 630, 540],
+  crankPinAnglesDeg: [0, 90, 270, 180, 0, 90, 270, 180],
+  bankAngleDeg: 90,
+  gearRatios: [-2.8, 1.0], // Reverse + Direct Drive 1:1 (no transmission!)
+  finalDrive: 3.2,
+  wheelRadiusM: 0.457, // Massive 36-inch Top Fuel rear slicks!
+  exhaust: {
+    resonanceHz: 74,
+    bodyHz: 195,
+    rasp: 0.78,
+    rumble: 1.0,
+    intakeGain: 0.95,
+    overrunPop: 0.85,
+  },
+};

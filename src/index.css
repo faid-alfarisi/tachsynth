@@ -179,6 +179,19 @@ body {
   border-color: rgba(239, 68, 68, 0.35);
 }
 
+.btn-dragster-on {
+  background: linear-gradient(135deg, #dc2626, #f97316);
+  border-color: #fb923c;
+  color: #fff;
+  box-shadow: 0 0 18px rgba(239, 68, 68, 0.55);
+}
+
+.is-locked-card {
+  opacity: 0.48;
+  pointer-events: none;
+  filter: saturate(0.6);
+}
+
 /* Main Layout */
 .main-grid {
   display: flex;

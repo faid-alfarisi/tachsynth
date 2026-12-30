@@ -27,6 +27,7 @@ class EngineAudioProcessor extends AudioWorkletProcessor {
     this.isBoxer = false;
     this.isDiesel = false;
     this.isRotary = false;
+    this.isDragster = false;
     this.resonanceHz = 145;
     this.bodyHz = 370;
     this.rasp = 0.65;
@@ -106,6 +107,7 @@ class EngineAudioProcessor extends AudioWorkletProcessor {
         this.isBoxer = Boolean(msg.isBoxer);
         this.isDiesel = Boolean(msg.isDiesel);
         this.isRotary = Boolean(msg.isRotary);
+        this.isDragster = Boolean(msg.isDragster);
         this.resonanceHz = msg.resonanceHz ?? 140;
         this.bodyHz = msg.bodyHz ?? 350;
         this.rasp = msg.rasp ?? 0.6;
@@ -221,9 +223,16 @@ class EngineAudioProcessor extends AudioWorkletProcessor {
             brapFactor = 1.0 * (1 - idleBlend) + targetPat * idleBlend;
           }
 
+          // Top Fuel Nitromethane V8: violent choppy nitro cackle at idle & seismic wall of thunder at WOT!
+          let nitroBoost = 1.0;
+          if (this.isDragster) {
+            const idleChop = rpm < 3200 ? (this.nextNoise() > -0.25 ? 1.55 : 0.35) : 1.35;
+            nitroBoost = idleChop;
+          }
+
           // Combustion energy scales with load/throttle
-          const energy = (0.34 + 0.66 * this.load) * this.cylBankGain[i] * jitter * brapFactor;
-          this.cylEnv[i] = Math.min(1.65, this.cylEnv[i] * 0.35 + energy);
+          const energy = (0.34 + 0.66 * this.load) * this.cylBankGain[i] * jitter * brapFactor * nitroBoost;
+          this.cylEnv[i] = Math.min(1.85, this.cylEnv[i] * 0.35 + energy);
           this.cylPhase[i] = 0.0;
 
           // Diesel high-compression auto-ignition creates a sharp metallic clatter pulse
@@ -307,8 +316,8 @@ class EngineAudioProcessor extends AudioWorkletProcessor {
         this.popEnv *= Math.exp(-invSr * 26.0);
       }
 
-      // Soft nonlinear exhaust saturation (adds rich growl under heavy load)
-      const drive = 1.35 + this.load * 2.2 + this.rasp * 0.9;
+      // Soft nonlinear exhaust saturation (adds rich growl under heavy load; brutal wall of sound for Dragster)
+      const drive = (1.35 + this.load * 2.2 + this.rasp * 0.9) * (this.isDragster ? 1.75 : 1.0);
       const saturated = Math.tanh(rawSignal * drive);
 
       // Exhaust pipe standing-wave comb delay (~2.2ms - 6.5ms depending on resonance)
@@ -373,11 +382,14 @@ class EngineAudioProcessor extends AudioWorkletProcessor {
           inductionSignal += this.bovBand * this.bovIntensity * flutterMod * 0.42;
         }
       } else if (this.inductionMode === 'supercharger') {
-        // Belt-driven helical supercharger whine locked directly to crank RPM
-        const scHz = 520 + rpm * 0.44;
+        // Belt-driven helical/Roots supercharger whine locked directly to crank RPM
+        const scHz = (this.isDragster ? 620 : 520) + rpm * (this.isDragster ? 0.56 : 0.44);
         this.scPhase += (Math.PI * 2.0) * scHz * invSr;
         if (this.scPhase > Math.PI * 2.0) this.scPhase -= Math.PI * 2.0;
-        const scGain = (0.03 + 0.13 * this.throttle) * (0.25 + 0.75 * rpmNorm);
+        const scGain =
+          (0.03 + 0.13 * this.throttle) *
+          (0.25 + 0.75 * rpmNorm) *
+          (this.isDragster ? 1.7 : 1.0);
         inductionSignal +=
           (Math.sin(this.scPhase) * 0.65 +
             Math.sin(this.scPhase * 2.0) * 0.25 +

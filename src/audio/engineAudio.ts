@@ -85,6 +85,7 @@ export class EngineAudioEngine {
       isBoxer: preset.layout === 'boxer' && fuelType === 'gasoline',
       isDiesel: fuelType === 'diesel',
       isRotary: fuelType === 'rotary',
+      isDragster: preset.id === 'top-fuel-dragster',
       resonanceHz: preset.exhaust.resonanceHz,
       bodyHz: preset.exhaust.bodyHz,
       rasp: preset.exhaust.rasp,

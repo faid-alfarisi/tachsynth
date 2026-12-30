@@ -4,6 +4,7 @@ import {
   DISPLACEMENT_STEPS_CC,
   LOAD_PRESETS,
   ROTOR_COUNTS,
+  TOP_FUEL_DRAGSTER_PRESET,
   buildEngineSpec,
   formatDisplacement,
   getDefaultCcForCylinders,
@@ -61,19 +62,19 @@ export function App() {
   const [boreStroke, setBoreStroke] = useState<BoreStrokeStyle>('square');
   const [displacementCc, setDisplacementCc] = useState<number>(5000);
   const [fuelType, setFuelType] = useState<FuelType>('gasoline');
+  const [dragsterMode, setDragsterMode] = useState<boolean>(false);
 
-  const preset = useMemo(
-    () =>
-      buildEngineSpec({
-        cylinders,
-        layout,
-        strokeCycle: fuelType === 'rotary' ? 2 : strokeCycle,
-        displacementCc,
-        fuelType,
-        boreStroke,
-      }),
-    [boreStroke, cylinders, displacementCc, fuelType, layout, strokeCycle]
-  );
+  const preset = useMemo(() => {
+    if (dragsterMode) return TOP_FUEL_DRAGSTER_PRESET;
+    return buildEngineSpec({
+      cylinders,
+      layout,
+      strokeCycle: fuelType === 'rotary' ? 2 : strokeCycle,
+      displacementCc,
+      fuelType,
+      boreStroke,
+    });
+  }, [boreStroke, cylinders, displacementCc, dragsterMode, fuelType, layout, strokeCycle]);
 
   const validLayouts = useMemo(() => getValidLayoutsForCylinders(cylinders), [cylinders]);
   const displacementIdx = useMemo(() => {
@@ -171,6 +172,7 @@ export function App() {
     carWeightKg: 1350,
     roadGradePct: 0,
     inductionMode: 'na',
+    isDragster: false,
   });
   const presetRef = useRef<EnginePreset>(DEFAULT_PRESET);
   const fuelTypeRef = useRef<FuelType>('gasoline');
@@ -180,16 +182,16 @@ export function App() {
 
   // Sync React state -> simulation controls ref
   useEffect(() => {
-    controlsRef.current.carWeightKg = carWeightKg;
-  }, [carWeightKg]);
+    controlsRef.current.carWeightKg = dragsterMode ? 1050 : carWeightKg;
+  }, [carWeightKg, dragsterMode]);
 
   useEffect(() => {
-    controlsRef.current.roadGradePct = roadGradePct;
-  }, [roadGradePct]);
+    controlsRef.current.roadGradePct = dragsterMode ? 0 : roadGradePct;
+  }, [dragsterMode, roadGradePct]);
 
   useEffect(() => {
-    controlsRef.current.shiftMode = shiftMode;
-  }, [shiftMode]);
+    controlsRef.current.shiftMode = dragsterMode ? 'dct' : shiftMode;
+  }, [dragsterMode, shiftMode]);
 
   useEffect(() => {
     controlsRef.current.ignitionOn = ignitionOn;
@@ -197,18 +199,19 @@ export function App() {
 
   useEffect(() => {
     presetRef.current = preset;
-    fuelTypeRef.current = fuelType;
+    fuelTypeRef.current = dragsterMode ? 'gasoline' : fuelType;
     simRef.current?.setPreset(preset);
-    audioRef.current?.applyPreset(preset, fuelType);
-  }, [preset, fuelType]);
+    audioRef.current?.applyPreset(preset, dragsterMode ? 'gasoline' : fuelType);
+  }, [dragsterMode, fuelType, preset]);
 
   useEffect(() => {
     simRef.current?.setGearCount(gearCount);
   }, [gearCount]);
 
   useEffect(() => {
-    controlsRef.current.inductionMode = inductionMode;
-  }, [inductionMode]);
+    controlsRef.current.inductionMode = dragsterMode ? 'supercharger' : inductionMode;
+    controlsRef.current.isDragster = dragsterMode;
+  }, [dragsterMode, inductionMode]);
 
   useEffect(() => {
     keyboardMaxGasRef.current = keyboardMaxGas;
@@ -461,8 +464,11 @@ export function App() {
 
   // Shift-light LED progress (8 LEDs from 65% to 98% of redline)
   const rpmRatio = hud.rpm / preset.redlineRpm;
-  const activeRatio =
-    shiftMode === 'cvt' ? hud.activeGearRatio : getGearRatio(preset, hud.gear, gearCount);
+  const activeRatio = dragsterMode
+    ? hud.activeGearRatio
+    : shiftMode === 'cvt'
+      ? hud.activeGearRatio
+      : getGearRatio(preset, hud.gear, gearCount);
 
   return (
     <div className="app-shell">
@@ -531,6 +537,23 @@ export function App() {
 
           <button
             type="button"
+            className={`btn ${dragsterMode ? 'btn-dragster-on' : 'btn-ghost'}`}
+            onClick={() => {
+              void ensureAudioStarted();
+              setDragsterMode((prev) => {
+                const next = !prev;
+                if (next) simRef.current?.resetVehicle();
+                return next;
+              });
+            }}
+            aria-pressed={dragsterMode}
+            title="Top Fuel Dragster: 11,000 HP Supercharged Nitromethane V8, Direct Drive"
+          >
+            {dragsterMode ? 'Dragster: ON (11k HP)' : 'Top Fuel Dragster'}
+          </button>
+
+          <button
+            type="button"
             className="btn btn-ghost"
             onClick={() => setSpeedUnit((u) => (u === 'kmh' ? 'mph' : 'kmh'))}
             title="Switch speedometer between KM/H and MPH"
@@ -587,11 +610,13 @@ export function App() {
             <div className="center-tower">
               <div className="gear-module">
                 <span className="micro-label">
-                  {shiftMode === 'cvt'
-                    ? 'GEAR (CVT)'
-                    : shiftMode === 'auto'
-                      ? `AUTO (${gearCount}-SPD)`
-                      : `GEAR (${gearCount}-SPEED)`}
+                  {dragsterMode
+                    ? 'TOP FUEL (DIRECT DRIVE)'
+                    : shiftMode === 'cvt'
+                      ? 'GEAR (CVT)'
+                      : shiftMode === 'auto'
+                        ? `AUTO (${gearCount}-SPD)`
+                        : `GEAR (${gearCount}-SPEED)`}
                 </span>
                 <div className="gear-row">
                   <button
@@ -618,7 +643,7 @@ export function App() {
                     } ${hud.shiftLight ? 'is-shift' : ''}`}
                     aria-live="polite"
                   >
-                    {formatGearLabel(hud.gear, shiftMode)}
+                    {formatGearLabel(hud.gear, shiftMode, dragsterMode)}
                   </div>
                   <button
                     type="button"
@@ -678,7 +703,7 @@ export function App() {
                 </div>
                 <div className={`stat-box ${hud.boostBar > 0.05 ? 'is-boosting' : ''}`}>
                   <span className="micro-label">
-                    {inductionMode === 'na' ? 'VACUUM' : 'BOOST'}
+                    {!dragsterMode && inductionMode === 'na' ? 'VACUUM' : 'BOOST'}
                   </span>
                   <strong>
                     {hud.boostBar >= 0 ? '+' : ''}
@@ -689,7 +714,7 @@ export function App() {
 
               {/* Interactive Pedals (multi-touch + analog vertical slide!) */}
               <div className="pedals-row">
-                {(shiftMode === 'manual-assist' || shiftMode === 'manual') && (
+                {!dragsterMode && (shiftMode === 'manual-assist' || shiftMode === 'manual') && (
                   <button
                     type="button"
                     className={`pedal pedal-clutch ${hud.clutch > 0.1 ? 'is-pressed' : ''}`}
@@ -811,7 +836,8 @@ export function App() {
                 getSubText={getSpeedSubText}
               />
               <span className="gauge-caption">
-                Weight {carWeightKg.toLocaleString()} kg · Final {preset.finalDrive}:1
+                Weight {(dragsterMode ? 1050 : carWeightKg).toLocaleString()} kg · Final{' '}
+                {preset.finalDrive}:1
               </span>
             </div>
           </div>
@@ -822,8 +848,10 @@ export function App() {
           <div className="panel-header">
             <div>
               <h2>
-                {fuelType === 'rotary' ? 'Live Wankel Rotors' : 'Live Cylinder Cutaway'} (
-                {pistonSlowMo ? 'Slow-Mo' : 'Real-Time'}) — {preset.name}
+                {!dragsterMode && fuelType === 'rotary'
+                  ? 'Live Wankel Rotors'
+                  : 'Live Cylinder Cutaway'}{' '}
+                ({pistonSlowMo ? 'Slow-Mo' : 'Real-Time'}) — {preset.name}
               </h2>
               <p className="panel-sub">{preset.tagline}</p>
             </div>
@@ -858,7 +886,7 @@ export function App() {
                 getState={getState}
                 getIgnition={getIgnition}
                 slowMo={pistonSlowMo}
-                isRotary={fuelType === 'rotary'}
+                isRotary={!dragsterMode && fuelType === 'rotary'}
               />
             </div>
           )}
@@ -867,12 +895,15 @@ export function App() {
         {/* Engine & Load Configurator + Keyboard Legend */}
         <div className="bottom-grid">
           {/* Engine Builder */}
-          <section className="panel-card" aria-label="Engine Configuration">
+          <section
+            className={`panel-card ${dragsterMode ? 'is-locked-card' : ''}`}
+            aria-label="Engine Configuration"
+          >
             <div className="panel-header">
-              <h2>Engine Builder</h2>
+              <h2>{dragsterMode ? 'Top Fuel Dragster (Locked)' : 'Engine Builder'}</h2>
               <span className="badge">
                 {preset.shortName} · {formatDisplacement(preset.displacementCc)} ·{' '}
-                {preset.peakTorqueNm} Nm
+                {preset.peakTorqueNm.toLocaleString()} Nm
               </span>
             </div>
 
@@ -1159,9 +1190,14 @@ export function App() {
           </section>
 
           {/* Load / Weight & Drivetrain Settings */}
-          <section className="panel-card" aria-label="Vehicle Load and Drivetrain">
+          <section
+            className={`panel-card ${dragsterMode ? 'is-locked-card' : ''}`}
+            aria-label="Vehicle Load and Drivetrain"
+          >
             <div className="panel-header">
-              <h2>Vehicle Load &amp; Gearbox</h2>
+              <h2>
+                {dragsterMode ? 'Direct Drive · 1,050 kg Chassis' : 'Vehicle Load & Gearbox'}
+              </h2>
             </div>
 
             <div className="slider-group">

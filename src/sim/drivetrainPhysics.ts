@@ -9,9 +9,10 @@ export interface SimControls {
   clutch: number; // 0..1 (1 = fully pressed / disengaged)
   shiftMode: ShiftMode;
   ignitionOn: boolean;
-  carWeightKg: number; // 500..6000
+  carWeightKg: number; // 150..6000
   roadGradePct: number; // -15..25 (%)
   inductionMode: ForcedInductionMode;
+  isDragster?: boolean;
 }
 
 export interface SimState {
@@ -132,9 +133,14 @@ export function getMaxGear(gearCount: GearCount = 6): number {
   return gearCount;
 }
 
-export function formatGearLabel(gear: number, shiftMode: ShiftMode = 'manual-assist'): string {
+export function formatGearLabel(
+  gear: number,
+  shiftMode: ShiftMode = 'manual-assist',
+  isDragster = false
+): string {
   if (gear === -1) return 'R';
   if (gear === 0) return 'N';
+  if (isDragster) return 'DD'; // Direct Drive!
   if (shiftMode === 'cvt') return 'D';
   if (shiftMode === 'auto') return `D${gear}`;
   return String(gear);
@@ -175,13 +181,19 @@ export class DrivetrainSimulator {
 
   public setPreset(preset: EnginePreset): void {
     this.preset = preset;
-    const maxGear = getMaxGear(this.gearCount);
+    const maxGear = this.getEffectiveMaxGear();
     if (this.state.gear > maxGear) {
       this.state.gear = maxGear;
     }
     this.cancelShift();
     this.state.rpm = Math.max(preset.idleRpm, Math.min(this.state.rpm, preset.redlineRpm));
     this.state.isStalled = false;
+  }
+
+  private getEffectiveMaxGear(): number {
+    // Top Fuel Dragster has only 1 forward direct-drive gear (gearRatios.length === 2: [R, 1.0])
+    if (this.preset.gearRatios.length <= 2) return 1;
+    return getMaxGear(this.gearCount);
   }
 
   public setGearCount(count: GearCount): void {
@@ -202,7 +214,7 @@ export class DrivetrainSimulator {
   }
 
   private requestGearChange(targetGear: number, shiftMode: ShiftMode): boolean {
-    const maxGear = getMaxGear(this.gearCount);
+    const maxGear = this.getEffectiveMaxGear();
     const clamped = Math.max(-1, Math.min(maxGear, targetGear));
     if (clamped === -1 && this.state.speedMs > 1.5) return false;
 
@@ -265,7 +277,7 @@ export class DrivetrainSimulator {
   }
 
   public setGear(gear: number): void {
-    const maxGear = getMaxGear(this.gearCount);
+    const maxGear = this.getEffectiveMaxGear();
     const clamped = Math.max(-1, Math.min(maxGear, gear));
     if (clamped === -1 && this.state.speedMs > 2) return;
     this.cancelShift();
@@ -420,14 +432,16 @@ export class DrivetrainSimulator {
       boostMultiplier = 1 + Math.max(0, s.boostBar) * 0.36;
     } else if (controls.inductionMode === 'supercharger') {
       // Belt-driven directly off the crankshaft: zero lag, instant boost
+      // Top Fuel 14-71 Roots/Screw blower pushes ~3.5 bar (~50 PSI) of boost!
       s.turboSpool = 0;
       s.bovIntensity = 0;
+      const maxScBoost = controls.isDragster ? 3.5 : 0.88;
       const targetBoost =
         driverThrottle > 0.06
-          ? -0.3 * (1 - driverThrottle) + (0.24 + 0.64 * rpmNorm) * Math.pow(driverThrottle, 1.3)
-          : -0.52;
+          ? -0.3 * (1 - driverThrottle) + (maxScBoost * 0.28 + maxScBoost * 0.72 * rpmNorm) * Math.pow(driverThrottle, 1.2)
+          : -0.48;
       s.boostBar += (targetBoost - s.boostBar) * Math.min(1, dt * 28);
-      boostMultiplier = 1 + Math.max(0, s.boostBar) * 0.42;
+      boostMultiplier = 1 + Math.max(0, s.boostBar) * (controls.isDragster ? 0.16 : 0.42);
     } else {
       // Naturally aspirated: manifold vacuum only (0 bar at WOT)
       s.turboSpool = Math.max(0, s.turboSpool - dt * 3);
@@ -467,7 +481,14 @@ export class DrivetrainSimulator {
       }
     }
 
-    let gearRatio = getGearRatio(p, s.gear, this.gearCount);
+    let gearRatio =
+      this.preset.gearRatios.length <= 2
+        ? s.gear === -1
+          ? this.preset.gearRatios[0]
+          : s.gear === 1
+            ? this.preset.gearRatios[1]
+            : 0
+        : getGearRatio(p, s.gear, this.gearCount);
 
     if (controls.shiftMode === 'cvt' && s.gear >= 1) {
       // Continuously Variable Transmission (CVT):
@@ -489,10 +510,21 @@ export class DrivetrainSimulator {
 
     s.activeGearRatio = gearRatio;
 
-    // Effective clutch / torque converter engagement (0 = locked, 1 = disengaged)
+    // Effective clutch / torque converter / Top Fuel multi-stage centrifugal clutch
     let effectiveClutch = Math.max(controls.clutch, assistClutchOverride);
     if (s.gear === 0) {
       effectiveClutch = 1;
+    } else if (controls.isDragster && s.gear === 1) {
+      // Top Fuel centrifugal multi-disc clutch slips brutally off the line at ~6,500-7,800 RPM
+      // and progressively locks 1:1 as speed builds toward 530+ km/h!
+      if (driverThrottle < 0.05 && Math.abs(s.speedMs) < 3) {
+        effectiveClutch = 0.99;
+      } else {
+        const speedLock = Math.min(1, Math.abs(s.speedMs) / 115); // locks fully by ~415 km/h
+        const rpmEngage = Math.max(0, Math.min(1, (s.rpm - 2600) / 3600));
+        const engagement = Math.min(1, 0.14 + 0.86 * Math.max(speedLock, rpmEngage * 0.78));
+        effectiveClutch = Math.max(controls.clutch, 1 - engagement);
+      }
     } else if (controls.shiftMode !== 'manual') {
       const wheelRpmFromSpeed = (s.speedMs / (2 * Math.PI * p.wheelRadiusM)) * 60;
       // Signed: negative when rolling opposite to selected gear (e.g. rolling backwards in 1st)
