@@ -1,7 +1,7 @@
 import type { EnginePreset, FuelType } from './enginePresets';
 
 export type ForcedInductionMode = 'na' | 'turbo' | 'supercharger';
-export type ShiftMode = 'manual-assist' | 'dct' | 'manual' | 'auto' | 'cvt';
+export type ShiftMode = 'manual-assist' | 'dct' | 'manual' | 'auto' | 'cvt' | 'direct';
 
 export interface SimControls {
   throttle: number; // 0..1
@@ -147,7 +147,7 @@ export function formatGearLabel(
 ): string {
   if (gear === -1) return 'R';
   if (gear === 0) return 'N';
-  if (isDragster) return 'DD'; // Direct Drive!
+  if (isDragster || shiftMode === 'direct') return 'DD'; // Direct Drive!
   if (shiftMode === 'cvt') return 'D';
   if (shiftMode === 'auto') return `D${gear}`;
   return String(gear);
@@ -251,22 +251,22 @@ export class DrivetrainSimulator {
   }
 
   public shiftUp(shiftMode: ShiftMode = 'dct'): boolean {
-    if (shiftMode === 'cvt' || shiftMode === 'auto') {
-      // In Auto/CVT, + shifts R -> N -> D (1)
+    if (shiftMode === 'cvt' || shiftMode === 'auto' || shiftMode === 'direct') {
+      // In Auto/CVT/Direct Drive, + shifts R -> N -> D/DD (1)
       if (this.state.gear < 1) {
         this.cancelShift();
         this.state.gear += 1;
         return true;
       }
-      if (shiftMode === 'cvt') return false;
+      if (shiftMode === 'cvt' || shiftMode === 'direct') return false;
     }
     const baseGear = this.pendingGear ?? this.state.gear;
     return this.requestGearChange(baseGear + 1, shiftMode);
   }
 
   public shiftDown(shiftMode: ShiftMode = 'dct'): boolean {
-    if (shiftMode === 'cvt') {
-      // In CVT, - shifts D (1) -> N -> R
+    if (shiftMode === 'cvt' || shiftMode === 'direct') {
+      // In CVT / Direct Drive, - shifts D/DD (1) -> N -> R
       if (this.state.gear >= 1) {
         this.cancelShift();
         this.state.gear = 0;
@@ -524,12 +524,13 @@ export class DrivetrainSimulator {
       }
     }
 
+    const isDirectDrive = controls.isDragster || controls.shiftMode === 'direct';
     let gearRatio =
-      this.preset.gearRatios.length <= 2
+      isDirectDrive || this.preset.gearRatios.length <= 2
         ? s.gear === -1
           ? this.preset.gearRatios[0]
-          : s.gear === 1
-            ? this.preset.gearRatios[1]
+          : s.gear >= 1
+            ? 1.0
             : 0
         : getGearRatio(p, s.gear, this.gearCount);
 
@@ -553,18 +554,22 @@ export class DrivetrainSimulator {
 
     s.activeGearRatio = gearRatio;
 
-    // Effective clutch / torque converter / Top Fuel multi-stage centrifugal clutch
+    // Effective clutch / torque converter / Direct-Drive centrifugal launch clutch
     let effectiveClutch = Math.max(controls.clutch, assistClutchOverride);
     if (s.gear === 0) {
       effectiveClutch = 1;
-    } else if (controls.isDragster && s.gear === 1) {
-      // Top Fuel centrifugal multi-disc clutch slips brutally off the line at ~6,500-7,800 RPM
-      // and progressively locks 1:1 as speed builds toward 530+ km/h!
+    } else if (isDirectDrive && s.gear >= 1) {
+      // Centrifugal multi-disc drag clutch slips off the line in the powerband
+      // and progressively locks 1:1 as vehicle speed builds!
       if (driverThrottle < 0.05 && Math.abs(s.speedMs) < 3) {
         effectiveClutch = 0.99;
       } else {
-        const speedLock = Math.min(1, Math.abs(s.speedMs) / 115); // locks fully by ~415 km/h
-        const rpmEngage = Math.max(0, Math.min(1, (s.rpm - 2600) / 3600));
+        const lockSpeedMs = controls.isDragster ? 115 : 85;
+        const speedLock = Math.min(1, Math.abs(s.speedMs) / lockSpeedMs);
+        const rpmEngage = Math.max(
+          0,
+          Math.min(1, (s.rpm - p.idleRpm * 1.1) / Math.max(1500, p.redlineRpm * 0.45))
+        );
         const engagement = Math.min(1, 0.14 + 0.86 * Math.max(speedLock, rpmEngage * 0.78));
         effectiveClutch = Math.max(controls.clutch, 1 - engagement);
       }

@@ -629,9 +629,8 @@ export function App() {
 
   // Shift-light LED progress (8 LEDs from 65% to 98% of redline)
   const rpmRatio = hud.rpm / preset.redlineRpm;
-  const activeRatio = dragsterMode
-    ? hud.activeGearRatio
-    : shiftMode === 'cvt'
+  const activeRatio =
+    dragsterMode || shiftMode === 'cvt' || shiftMode === 'direct'
       ? hud.activeGearRatio
       : getGearRatio(preset, hud.gear, gearCount);
 
@@ -717,6 +716,16 @@ export function App() {
               : runStatus === 'armed'
                 ? '● Armed (Hit Gas!)'
                 : 'Start Record'}
+          </button>
+
+          <button
+            type="button"
+            className={`btn ${rpmLimiterOn ? 'btn-ghost' : 'btn-rec-armed'}`}
+            onClick={() => setRpmLimiterOn((v) => !v)}
+            aria-pressed={!rpmLimiterOn}
+            title="Toggle RPM rev limiter (turn OFF to rev past redline up to max tachometer RPM)"
+          >
+            {rpmLimiterOn ? 'Limiter: ON' : 'Limiter: OFF'}
           </button>
 
           <button
@@ -847,11 +856,13 @@ export function App() {
                 <span className="micro-label">
                   {dragsterMode
                     ? 'TOP FUEL (DIRECT DRIVE)'
-                    : shiftMode === 'cvt'
-                      ? 'GEAR (CVT)'
-                      : shiftMode === 'auto'
-                        ? `AUTO (${gearCount}-SPD)`
-                        : `GEAR (${gearCount}-SPEED)`}
+                    : shiftMode === 'direct'
+                      ? 'DIRECT DRIVE (1:1)'
+                      : shiftMode === 'cvt'
+                        ? 'GEAR (CVT)'
+                        : shiftMode === 'auto'
+                          ? `AUTO (${gearCount}-SPD)`
+                          : `GEAR (${gearCount}-SPEED)`}
                 </span>
                 <div className="gear-row">
                   <button
@@ -1481,37 +1492,6 @@ export function App() {
                 ))}
               </div>
             </div>
-
-            <div className="slider-group" style={{ marginTop: 14 }}>
-              <div className="slider-row">
-                <span>RPM Rev Limiter</span>
-                <span className="slider-value">
-                  {rpmLimiterOn
-                    ? `ON (${preset.redlineRpm.toLocaleString()} RPM)`
-                    : `OFF (Max ${preset.maxGaugeRpm.toLocaleString()} RPM)`}
-                </span>
-              </div>
-              <div className="preset-chips" role="radiogroup" aria-label="RPM rev limiter switch">
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={rpmLimiterOn}
-                  className={`mini-pill ${rpmLimiterOn ? 'is-active' : ''}`}
-                  onClick={() => setRpmLimiterOn(true)}
-                >
-                  ON (Redline Cut)
-                </button>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={!rpmLimiterOn}
-                  className={`mini-pill ${!rpmLimiterOn ? 'is-active' : ''}`}
-                  onClick={() => setRpmLimiterOn(false)}
-                >
-                  OFF (Over-Rev)
-                </button>
-              </div>
-            </div>
           </section>
 
           {/* Load / Weight & Drivetrain Settings */}
@@ -1537,7 +1517,9 @@ export function App() {
                         ? 'Full Manual (Key C)'
                         : shiftMode === 'auto'
                           ? 'Full Auto (AT)'
-                          : 'CVT (Stepless Pulley)'}
+                          : shiftMode === 'cvt'
+                            ? 'CVT (Stepless Pulley)'
+                            : 'Direct Drive (1:1 Drag)'}
                 </span>
               </div>
               <div className="preset-chips" role="radiogroup" aria-label="Transmission and shift style">
@@ -1548,6 +1530,7 @@ export function App() {
                     { id: 'manual', label: 'Full Manual' },
                     { id: 'auto', label: 'Auto (AT)' },
                     { id: 'cvt', label: 'CVT' },
+                    { id: 'direct', label: 'Direct Drive' },
                   ] as const
                 ).map((opt) => (
                   <button
@@ -1558,8 +1541,11 @@ export function App() {
                     className={`mini-pill ${shiftMode === opt.id ? 'is-active' : ''}`}
                     onClick={() => {
                       setShiftMode(opt.id);
-                      // If switching to CVT/Auto while in Neutral at rest, stay in N so user can rev or tap + into D
-                      if (opt.id === 'cvt' && simRef.current && simRef.current.state.gear > 1) {
+                      if (
+                        (opt.id === 'cvt' || opt.id === 'direct') &&
+                        simRef.current &&
+                        simRef.current.state.gear > 1
+                      ) {
                         simRef.current.setGear(1);
                       }
                     }}
