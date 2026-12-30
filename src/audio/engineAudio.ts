@@ -81,11 +81,14 @@ export class EngineAudioEngine {
       type: 'config',
       firingAngles: preset.firingAnglesDeg,
       strokeCycle: preset.strokeCycle,
-      isCrossplane: preset.layout === 'v' && (preset.cylinders === 8 || preset.cylinders === 2) && fuelType === 'gasoline',
-      isBoxer: preset.layout === 'boxer' && fuelType === 'gasoline',
+      isCrossplane:
+        preset.layout === 'v' &&
+        (preset.cylinders === 8 || preset.cylinders === 2) &&
+        (fuelType === 'gasoline' || fuelType === 'nitro'),
+      isBoxer: preset.layout === 'boxer' && (fuelType === 'gasoline' || fuelType === 'nitro'),
       isDiesel: fuelType === 'diesel',
       isRotary: fuelType === 'rotary',
-      isDragster: preset.id === 'top-fuel-dragster',
+      isDragster: preset.id === 'top-fuel-dragster' || fuelType === 'nitro',
       resonanceHz: preset.exhaust.resonanceHz,
       bodyHz: preset.exhaust.bodyHz,
       rasp: preset.exhaust.rasp,

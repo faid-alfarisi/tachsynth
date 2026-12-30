@@ -1,4 +1,4 @@
-import type { EnginePreset } from './enginePresets';
+import type { EnginePreset, FuelType } from './enginePresets';
 
 export type ForcedInductionMode = 'na' | 'turbo' | 'supercharger';
 export type ShiftMode = 'manual-assist' | 'dct' | 'manual' | 'auto' | 'cvt';
@@ -12,7 +12,10 @@ export interface SimControls {
   carWeightKg: number; // 150..6000
   roadGradePct: number; // -15..25 (%)
   inductionMode: ForcedInductionMode;
+  rpmLimiterOn: boolean;
   isDragster?: boolean;
+  fuelType?: FuelType;
+  tankCapacityL: number; // 0 = unlimited, >0 = liters (e.g. 5, 15, 50, 100)
 }
 
 export interface SimState {
@@ -33,6 +36,8 @@ export interface SimState {
   boostBar: number; // -0.65 (vacuum) .. +1.40 bar
   turboSpool: number; // 0..1 turbine speed
   bovIntensity: number; // 0..1 blow-off valve / flutter release
+  fuelLiters: number; // Remaining fuel in liters
+  outOfFuel: boolean;
   shiftLight: boolean;
   isStalled: boolean;
   rpmVelocity: number; // RPM/s for needle damping / shift feel
@@ -64,6 +69,8 @@ export function createInitialSimState(preset: EnginePreset): SimState {
     boostBar: -0.55,
     turboSpool: 0,
     bovIntensity: 0,
+    fuelLiters: 50,
+    outOfFuel: false,
     shiftLight: false,
     isStalled: false,
     rpmVelocity: 0,
@@ -284,11 +291,35 @@ export class DrivetrainSimulator {
     this.state.gear = clamped;
   }
 
+  public refuel(tankCapacityL: number): void {
+    this.state.fuelLiters = Math.max(0, tankCapacityL);
+    this.state.outOfFuel = false;
+    if (this.state.rpm < this.preset.idleRpm * 0.5) {
+      this.state.rpm = this.preset.idleRpm;
+    }
+  }
+
+  public setTankCapacity(tankCapacityL: number): void {
+    if (tankCapacityL <= 0) {
+      this.state.outOfFuel = false;
+      return;
+    }
+    this.state.fuelLiters = tankCapacityL;
+    this.state.outOfFuel = false;
+    if (this.state.rpm < this.preset.idleRpm * 0.5) {
+      this.state.rpm = this.preset.idleRpm;
+    }
+  }
+
   public resetVehicle(): void {
+    const keepFuel = this.state.fuelLiters;
+    const keepEmpty = this.state.outOfFuel;
     this.cancelShift();
     this.autoShiftCooldown = 0;
     this.cvtRatio = 3.4;
     this.state = createInitialSimState(this.preset);
+    this.state.fuelLiters = keepFuel;
+    this.state.outOfFuel = keepEmpty;
     this.limiterTimer = 0;
   }
 
@@ -297,8 +328,11 @@ export class DrivetrainSimulator {
     const p = this.preset;
     const prevRpm = s.rpm;
 
-    // 1. Ignition off -> coast engine down to 0 RPM
-    if (!controls.ignitionOn) {
+    // 1. Ignition off OR out of fuel -> coast engine down to 0 RPM
+    const isEmpty = controls.tankCapacityL > 0 && s.fuelLiters <= 0;
+    s.outOfFuel = isEmpty;
+
+    if (!controls.ignitionOn || isEmpty) {
       s.revLimiterCut = false;
       s.torqueNm = 0;
       s.horsepower = 0;
@@ -315,14 +349,23 @@ export class DrivetrainSimulator {
       return s;
     }
 
+    // Auto-crank back to idle when refueled or ignition switched back ON
+    if (s.rpm < p.idleRpm * 0.5) {
+      s.rpm = Math.min(p.idleRpm, s.rpm + 2400 * dt);
+    }
+
     // Auto-restart if ignition is on and stalled
     if (s.isStalled && controls.throttle > 0.05) {
       s.isStalled = false;
       s.rpm = p.idleRpm;
     }
 
-    // 2. Rev limiter logic (classic crisp fuel-cut bounce)
-    if (s.rpm >= p.redlineRpm) {
+    // 2. Rev limiter logic (classic crisp fuel-cut bounce when enabled;
+    //    when OFF, allow revving past redline all the way up to maxGaugeRpm!)
+    if (!controls.rpmLimiterOn) {
+      s.revLimiterCut = false;
+      this.limiterTimer = 0;
+    } else if (s.rpm >= p.redlineRpm) {
       s.revLimiterCut = true;
       this.limiterTimer = 0.055; // ~18 Hz bounce
     } else if (this.limiterTimer > 0) {
@@ -557,11 +600,14 @@ export class DrivetrainSimulator {
     const gradeForce = mass * GRAVITY * (controls.roadGradePct / 100);
     const brakeForceMag = controls.brake * mass * MAX_BRAKE_DECEL_FORCE_FACTOR;
 
+    // Ceiling RPM: redline + slight overshoot when limiter is ON, or full maxGaugeRpm when OFF!
+    const rpmCeiling = controls.rpmLimiterOn ? p.redlineRpm + 260 : p.maxGaugeRpm;
+
     if (s.gear === 0 || effectiveClutch >= 0.99) {
       // Free-revving engine
       const angularAccel = netEngineTorque / p.flywheelInertia; // rad/s^2
       const rpmDelta = (angularAccel * 60) / (2 * Math.PI) * dt;
-      s.rpm = Math.max(p.idleRpm * 0.65, Math.min(p.redlineRpm + 260, s.rpm + rpmDelta));
+      s.rpm = Math.max(p.idleRpm * 0.65, Math.min(rpmCeiling, s.rpm + rpmDelta));
       this.stepVehicleFreeRoll(dt, controls);
     } else {
       const engagement = 1 - effectiveClutch; // 0..1
@@ -582,7 +628,7 @@ export class DrivetrainSimulator {
       const nextEngineOmega = currentEngineOmega + engineOmegaAccel * dt;
       s.rpm = Math.max(
         p.idleRpm * 0.55,
-        Math.min(p.redlineRpm + 280, (nextEngineOmega * 60) / (2 * Math.PI))
+        Math.min(rpmCeiling, (nextEngineOmega * 60) / (2 * Math.PI))
       );
 
       // Drive force at tire contact patch
@@ -613,10 +659,31 @@ export class DrivetrainSimulator {
       s.speedMs = 0;
     }
 
-    // 7. Derived telemetry
+    // 7. Derived telemetry & realistic fuel consumption
     s.speedKmh = Math.abs(s.speedMs) * 3.6;
     s.torqueNm = Math.max(0, combustionTorque);
     s.horsepower = (s.torqueNm * s.rpm) / 7127; // metric HP
+
+    if (controls.tankCapacityL > 0 && !s.revLimiterCut) {
+      // Fuel burn rate (liters/sec) scaled by displacement, RPM, throttle, and fuel type:
+      // Diesel is most efficient; Rotary is thirstier; Nitromethane / Top Fuel chugs fuel!
+      const fuelTypeFactor = controls.isDragster
+        ? 4.8
+        : controls.fuelType === 'nitro'
+          ? 2.85
+          : controls.fuelType === 'rotary'
+            ? 1.45
+            : controls.fuelType === 'diesel'
+              ? 0.72
+              : 1.0;
+      const idleBurnLps = (0.0012 + p.displacementL * 0.00055) * fuelTypeFactor;
+      const loadBurnLps = (s.horsepower * 0.00024) * fuelTypeFactor;
+      const totalBurn = (idleBurnLps + loadBurnLps) * dt;
+      s.fuelLiters = Math.max(0, s.fuelLiters - totalBurn);
+      if (s.fuelLiters <= 0) {
+        s.outOfFuel = true;
+      }
+    }
 
     // Smooth engine load for audio synthesis (higher under heavy throttle & lower gears/heavy car)
     const rawLoad = s.revLimiterCut

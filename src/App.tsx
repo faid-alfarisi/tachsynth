@@ -45,6 +45,8 @@ interface HudSnapshot {
   torqueNm: number;
   engineLoad: number;
   boostBar: number;
+  fuelLiters: number;
+  outOfFuel: boolean;
   rpm: number;
   speedKmh: number;
   shiftLight: boolean;
@@ -118,9 +120,11 @@ export function App() {
   };
   const [carWeightKg, setCarWeightKg] = useState<number>(1350);
   const [roadGradePct, setRoadGradePct] = useState<number>(0);
+  const [tankCapacityL, setTankCapacityL] = useState<number>(50); // 0 = Unlimited
   const [gearCount, setGearCount] = useState<GearCount>(6);
   const [inductionMode, setInductionMode] = useState<ForcedInductionMode>('na');
   const [popMode, setPopMode] = useState<ExhaustPopMode>('mild');
+  const [rpmLimiterOn, setRpmLimiterOn] = useState<boolean>(true);
   const [shiftMode, setShiftMode] = useState<ShiftMode>('manual-assist');
   const [ignitionOn, setIgnitionOn] = useState<boolean>(true);
   const [audioReady, setAudioReady] = useState<boolean>(false);
@@ -143,6 +147,8 @@ export function App() {
     torqueNm: 0,
     engineLoad: 0.08,
     boostBar: -0.55,
+    fuelLiters: 50,
+    outOfFuel: false,
     rpm: DEFAULT_PRESET.idleRpm,
     speedKmh: 0,
     shiftLight: false,
@@ -185,7 +191,10 @@ export function App() {
     carWeightKg: 1350,
     roadGradePct: 0,
     inductionMode: 'na',
+    rpmLimiterOn: true,
     isDragster: false,
+    fuelType: 'gasoline',
+    tankCapacityL: 50,
   });
   const presetRef = useRef<EnginePreset>(DEFAULT_PRESET);
   const fuelTypeRef = useRef<FuelType>('gasoline');
@@ -244,6 +253,19 @@ export function App() {
   }, [dragsterMode, inductionMode]);
 
   useEffect(() => {
+    controlsRef.current.rpmLimiterOn = rpmLimiterOn;
+  }, [rpmLimiterOn]);
+
+  useEffect(() => {
+    controlsRef.current.fuelType = dragsterMode ? 'nitro' : fuelType;
+  }, [dragsterMode, fuelType]);
+
+  useEffect(() => {
+    controlsRef.current.tankCapacityL = tankCapacityL;
+    simRef.current?.setTankCapacity(tankCapacityL);
+  }, [tankCapacityL]);
+
+  useEffect(() => {
     keyboardMaxGasRef.current = keyboardMaxGas;
   }, [keyboardMaxGas]);
 
@@ -289,6 +311,11 @@ export function App() {
   const handleReset = useCallback(() => {
     simRef.current?.resetVehicle();
   }, []);
+
+  const handleRefuel = useCallback(() => {
+    void ensureAudioStarted();
+    simRef.current?.refuel(controlsRef.current.tankCapacityL);
+  }, [ensureAudioStarted]);
 
   const handleToggleRecord = useCallback(() => {
     void ensureAudioStarted();
@@ -503,11 +530,11 @@ export function App() {
           setRunPeakSpeed(Math.round(rec.peakSpeed));
         }
 
-        // Push telemetry to AudioWorklet (using effectiveThrottle so lift-off during shifts is audible!)
+        // Push telemetry to AudioWorklet (engine cuts audio when ignition OFF or OUT OF FUEL!)
         audioRef.current?.update(
           sim.state,
           sim.state.effectiveThrottle,
-          ctrl.ignitionOn,
+          ctrl.ignitionOn && !sim.state.outOfFuel,
           ctrl.inductionMode,
           popModeRef.current
         );
@@ -524,6 +551,8 @@ export function App() {
             torqueNm: Math.round(st.torqueNm),
             engineLoad: st.engineLoad,
             boostBar: st.boostBar,
+            fuelLiters: st.fuelLiters,
+            outOfFuel: st.outOfFuel,
             rpm: Math.round(st.rpm),
             speedKmh: Math.round(st.speedKmh),
             shiftLight: st.shiftLight,
@@ -564,7 +593,10 @@ export function App() {
     (): SimState => simRef.current!.state,
     []
   );
-  const getIgnition = useCallback(() => controlsRef.current.ignitionOn, []);
+  const getIgnition = useCallback(
+    () => controlsRef.current.ignitionOn && !simRef.current?.state.outOfFuel,
+    []
+  );
   const getRpmAlert = useCallback(
     () => Boolean(simRef.current?.state.shiftLight || simRef.current?.state.revLimiterCut),
     []
@@ -572,7 +604,11 @@ export function App() {
   const getRpmSubText = useCallback(() => {
     const st = simRef.current?.state;
     if (!controlsRef.current.ignitionOn) return 'IGN OFF';
+    if (st?.outOfFuel) return 'NO FUEL';
     if (st?.revLimiterCut) return 'LIMITER';
+    if (st && !controlsRef.current.rpmLimiterOn && st.rpm > presetRef.current.redlineRpm) {
+      return 'OVER-REV';
+    }
     return 'RPM';
   }, []);
   const getSpeedSubText = useCallback(() => {
@@ -1040,6 +1076,62 @@ export function App() {
               </span>
             </div>
           </div>
+
+          {/* Integrated Fuel Gauge Strip + Refuel Button */}
+          <div
+            className={`fuel-strip ${
+              hud.outOfFuel
+                ? 'is-empty'
+                : tankCapacityL > 0 && hud.fuelLiters / tankCapacityL < 0.2
+                  ? 'is-low'
+                  : ''
+            }`}
+            aria-label="Fuel Gauge"
+          >
+            <div className="fuel-meta">
+              <span className="fuel-title">
+                FUEL{' '}
+                {hud.outOfFuel
+                  ? '— EMPTY (ENGINE STOPPED)'
+                  : tankCapacityL === 0
+                    ? '— UNLIMITED'
+                    : ''}
+              </span>
+              <span className="fuel-readout">
+                {tankCapacityL === 0
+                  ? '∞ L'
+                  : `${hud.fuelLiters.toFixed(1)} / ${tankCapacityL} L (${Math.round(
+                      (hud.fuelLiters / tankCapacityL) * 100
+                    )}%)`}
+              </span>
+            </div>
+
+            <div className="fuel-bar-row">
+              <span className="fuel-end">E</span>
+              <div className="fuel-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={tankCapacityL === 0 ? 100 : Math.round((hud.fuelLiters / tankCapacityL) * 100)}>
+                <div
+                  className="fuel-fill"
+                  style={{
+                    width:
+                      tankCapacityL === 0
+                        ? '100%'
+                        : `${Math.max(0, Math.min(100, (hud.fuelLiters / tankCapacityL) * 100))}%`,
+                  }}
+                />
+              </div>
+              <span className="fuel-end">F</span>
+              {tankCapacityL > 0 && (
+                <button
+                  type="button"
+                  className={`btn btn-sm ${hud.outOfFuel ? 'btn-primary pulse-glow' : 'btn-ghost'}`}
+                  onClick={handleRefuel}
+                  title="Fill fuel tank back to 100%"
+                >
+                  Refuel
+                </button>
+              )}
+            </div>
+          </div>
         </section>
 
         {/* Live Cylinder & Piston Animation */}
@@ -1291,7 +1383,9 @@ export function App() {
                     ? 'Gasoline'
                     : fuelType === 'diesel'
                       ? 'Diesel (Clatter)'
-                      : 'Rotary (Brap-Brap!)'}
+                      : fuelType === 'nitro'
+                        ? 'Nitromethane (2.4× Power · Cackle)'
+                        : 'Rotary (Brap-Brap!)'}
                 </span>
               </div>
               <div className="preset-chips" role="radiogroup" aria-label="Select engine or fuel type">
@@ -1299,6 +1393,7 @@ export function App() {
                   [
                     { id: 'gasoline', label: 'Gasoline' },
                     { id: 'diesel', label: 'Diesel' },
+                    { id: 'nitro', label: 'Nitromethane' },
                     { id: 'rotary', label: 'Rotary (Brap)' },
                   ] as const
                 ).map((opt) => (
@@ -1384,6 +1479,37 @@ export function App() {
                     {opt.label}
                   </button>
                 ))}
+              </div>
+            </div>
+
+            <div className="slider-group" style={{ marginTop: 14 }}>
+              <div className="slider-row">
+                <span>RPM Rev Limiter</span>
+                <span className="slider-value">
+                  {rpmLimiterOn
+                    ? `ON (${preset.redlineRpm.toLocaleString()} RPM)`
+                    : `OFF (Max ${preset.maxGaugeRpm.toLocaleString()} RPM)`}
+                </span>
+              </div>
+              <div className="preset-chips" role="radiogroup" aria-label="RPM rev limiter switch">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={rpmLimiterOn}
+                  className={`mini-pill ${rpmLimiterOn ? 'is-active' : ''}`}
+                  onClick={() => setRpmLimiterOn(true)}
+                >
+                  ON (Redline Cut)
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={!rpmLimiterOn}
+                  className={`mini-pill ${!rpmLimiterOn ? 'is-active' : ''}`}
+                  onClick={() => setRpmLimiterOn(false)}
+                >
+                  OFF (Over-Rev)
+                </button>
               </div>
             </div>
           </section>
@@ -1496,6 +1622,52 @@ export function App() {
                     onClick={() => setGearCount(count)}
                   >
                     {count}-Speed
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="slider-group">
+              <div className="slider-row">
+                <label htmlFor="tank-slider">Fuel Tank Capacity</label>
+                <span className="slider-value">
+                  {tankCapacityL === 0 ? 'Unlimited (∞)' : `${tankCapacityL} Liters`}
+                </span>
+              </div>
+              <input
+                id="tank-slider"
+                type="range"
+                min={0}
+                max={120}
+                step={5}
+                value={tankCapacityL}
+                aria-valuetext={
+                  tankCapacityL === 0 ? 'Unlimited fuel' : `${tankCapacityL} liters tank`
+                }
+                style={
+                  {
+                    '--control-value': tankCapacityL,
+                    '--attr-min': 0,
+                    '--attr-max': 120,
+                  } as React.CSSProperties
+                }
+                onChange={(e) => setTankCapacityL(Number(e.target.value))}
+              />
+              <div className="preset-chips">
+                {[
+                  { val: 5, label: '5L (Tiny)' },
+                  { val: 15, label: '15L (Bike)' },
+                  { val: 50, label: '50L (Car)' },
+                  { val: 100, label: '100L (Truck)' },
+                  { val: 0, label: '∞ Unlimited' },
+                ].map((opt) => (
+                  <button
+                    key={opt.val}
+                    type="button"
+                    className={`mini-pill ${tankCapacityL === opt.val ? 'is-active' : ''}`}
+                    onClick={() => setTankCapacityL(opt.val)}
+                  >
+                    {opt.label}
                   </button>
                 ))}
               </div>

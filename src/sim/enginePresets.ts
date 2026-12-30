@@ -1,5 +1,5 @@
 export type EngineLayout = 'inline' | 'v' | 'w' | 'boxer';
-export type FuelType = 'gasoline' | 'diesel' | 'rotary';
+export type FuelType = 'gasoline' | 'diesel' | 'nitro' | 'rotary';
 export type StrokeCycle = 2 | 4;
 export type BoreStrokeStyle = 'oversquare' | 'square' | 'undersquare';
 
@@ -252,13 +252,14 @@ export function buildEngineSpec(config: EngineBuilderConfig): EnginePreset {
     };
   }
 
-  // Piston Engine path (Gasoline or Diesel, 2-Stroke or 4-Stroke)
+  // Piston Engine path (Gasoline, Diesel, or Nitromethane; 2-Stroke or 4-Stroke)
   const cylinders = Math.max(1, Math.min(16, Math.round(config.cylinders)));
   const layout = normalizeLayoutForCylinders(cylinders, config.layout);
   const strokeCycle: StrokeCycle = config.strokeCycle;
   const boreStroke: BoreStrokeStyle = config.boreStroke;
   const isTwoStroke = strokeCycle === 2;
   const isDiesel = fuelType === 'diesel';
+  const isNitro = fuelType === 'nitro';
 
   // Displacement per cylinder governs piston mass, stroke length, redline & acoustic pitch!
   const ccPerCyl = displacementCc / cylinders;
@@ -278,6 +279,7 @@ export function buildEngineSpec(config: EngineBuilderConfig): EnginePreset {
   if (boreStroke === 'oversquare') baseRedline *= 1.16;
   else if (boreStroke === 'undersquare') baseRedline *= 0.85;
   if (isTwoStroke) baseRedline += 1100;
+  if (isNitro) baseRedline *= 1.05;
   if (isDiesel) baseRedline = Math.min(5400, Math.max(3600, baseRedline * 0.54));
 
   const redlineRpm = Math.max(3600, Math.min(15000, Math.round(baseRedline / 100) * 100));
@@ -287,10 +289,11 @@ export function buildEngineSpec(config: EngineBuilderConfig): EnginePreset {
   if (boreStroke === 'oversquare') idleRpm += 120;
   else if (boreStroke === 'undersquare') idleRpm = Math.max(550, idleRpm - 90);
   if (isTwoStroke) idleRpm += 260;
+  if (isNitro) idleRpm = Math.round(idleRpm * 1.45);
   if (isDiesel) idleRpm = Math.max(550, Math.round(idleRpm * 0.78));
 
-  // Specific torque (Nm per liter): long stroke boosts mechanical leverage & low-end torque
-  const nmPerLiter = isDiesel ? 175 : isTwoStroke ? 142 : 118;
+  // Specific torque (Nm per liter): Gasoline ~118, 2T ~142, Diesel ~175, Nitromethane ~280 Nm/L!
+  const nmPerLiter = isDiesel ? 175 : isNitro ? (isTwoStroke ? 310 : 280) : isTwoStroke ? 142 : 118;
   const strokeTorqueFactor =
     boreStroke === 'undersquare' ? 1.14 : boreStroke === 'oversquare' ? 0.93 : 1.0;
   const peakTorqueNm = Math.max(12, Math.round(displacementL * nmPerLiter * strokeTorqueFactor));
@@ -360,18 +363,25 @@ export function buildEngineSpec(config: EngineBuilderConfig): EnginePreset {
     bodyHz = Math.round(bodyHz * 0.64);
     rasp *= 0.45;
     rumble = Math.min(1, rumble + 0.25);
+  } else if (isNitro) {
+    resonanceHz = Math.round(resonanceHz * 0.78);
+    bodyHz = Math.round(bodyHz * 0.88);
+    rasp = Math.min(1, rasp + 0.18);
+    rumble = Math.min(1, rumble + 0.32);
   }
 
   const { firing, pins } = generateFiringAngles(cylinders, layout, strokeCycle);
   const shortName = layoutShortLabel(cylinders, layout);
   const strokeTag = isTwoStroke ? '2-Stroke' : '4-Stroke';
-  const fuelTag = isDiesel ? 'Diesel' : 'Gasoline';
+  const fuelTag = isDiesel ? 'Diesel' : isNitro ? 'Nitromethane' : 'Gasoline';
 
-  const tagline = isTwoStroke
-    ? `${strokeTag} expansion-chamber zing · ${Math.round(ccPerCyl)}cc/cyl · ${redlineRpm.toLocaleString()} RPM`
-    : isDiesel
-      ? `High-torque ${strokeTag} Diesel · ${Math.round(ccPerCyl)}cc/cyl · ${peakTorqueNm} Nm`
-      : `${layoutFullName(cylinders, layout)} ${strokeTag} · ${Math.round(ccPerCyl)}cc/cyl · ${redlineRpm.toLocaleString()} RPM`;
+  const tagline = isNitro
+    ? `Nitromethane ${strokeTag} · choppy nitro cackle & ${peakTorqueNm.toLocaleString()} Nm`
+    : isTwoStroke
+      ? `${strokeTag} expansion-chamber zing · ${Math.round(ccPerCyl)}cc/cyl · ${redlineRpm.toLocaleString()} RPM`
+      : isDiesel
+        ? `High-torque ${strokeTag} Diesel · ${Math.round(ccPerCyl)}cc/cyl · ${peakTorqueNm} Nm`
+        : `${layoutFullName(cylinders, layout)} ${strokeTag} · ${Math.round(ccPerCyl)}cc/cyl · ${redlineRpm.toLocaleString()} RPM`;
 
   return {
     id: `${layout}-${cylinders}-${strokeCycle}t-${boreStroke}-${displacementCc}-${fuelType}`,
@@ -404,8 +414,8 @@ export function buildEngineSpec(config: EngineBuilderConfig): EnginePreset {
       bodyHz,
       rasp,
       rumble,
-      intakeGain: isTwoStroke ? 0.82 : isDiesel ? 0.55 : 0.68,
-      overrunPop: isDiesel ? 0 : isTwoStroke ? 0.45 : 0.68,
+      intakeGain: isNitro ? 0.92 : isTwoStroke ? 0.82 : isDiesel ? 0.55 : 0.68,
+      overrunPop: isDiesel ? 0 : isNitro ? 0.92 : isTwoStroke ? 0.45 : 0.68,
     },
   };
 }
