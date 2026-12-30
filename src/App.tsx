@@ -30,6 +30,14 @@ import { EngineAudioEngine, type ExhaustPopMode } from './audio/engineAudio';
 import { AnalogGauge } from './components/AnalogGauge';
 import { CylinderVisualizer } from './components/CylinderVisualizer';
 
+interface RunSplit {
+  targetSpeed: number;
+  unit: 'kmh' | 'mph';
+  timeSec: number;
+}
+
+type RunRecordStatus = 'idle' | 'armed' | 'recording' | 'finished';
+
 interface HudSnapshot {
   gear: number;
   activeGearRatio: number;
@@ -122,6 +130,11 @@ export function App() {
   const [pistonSlowMo, setPistonSlowMo] = useState<boolean>(false);
   const [keyboardMaxGas, setKeyboardMaxGas] = useState<number>(100);
   const [speedUnit, setSpeedUnit] = useState<'kmh' | 'mph'>('kmh');
+  const [runStatus, setRunStatus] = useState<RunRecordStatus>('idle');
+  const [runSplits, setRunSplits] = useState<RunSplit[]>([]);
+  const [runElapsedSec, setRunElapsedSec] = useState<number>(0);
+  const [runPeakSpeed, setRunPeakSpeed] = useState<number>(0);
+  const [runUnit, setRunUnit] = useState<'kmh' | 'mph'>('kmh');
 
   const [hud, setHud] = useState<HudSnapshot>({
     gear: 0,
@@ -179,6 +192,23 @@ export function App() {
   const keyboardMaxGasRef = useRef<number>(100);
   const popModeRef = useRef<ExhaustPopMode>('mild');
   const speedUnitRef = useRef<'kmh' | 'mph'>('kmh');
+
+  // High-precision run recorder state in ref (checked inside 240Hz physics loop!)
+  const runRef = useRef<{
+    status: RunRecordStatus;
+    elapsedSec: number;
+    nextMilestoneIdx: number; // 1 = 100 km/h (or 60 mph), 2 = 200 (or 120), ...
+    unit: 'kmh' | 'mph';
+    peakSpeed: number;
+    splits: RunSplit[];
+  }>({
+    status: 'idle',
+    elapsedSec: 0,
+    nextMilestoneIdx: 1,
+    unit: 'kmh',
+    peakSpeed: 0,
+    splits: [],
+  });
 
   // Sync React state -> simulation controls ref
   useEffect(() => {
@@ -258,6 +288,50 @@ export function App() {
 
   const handleReset = useCallback(() => {
     simRef.current?.resetVehicle();
+  }, []);
+
+  const handleToggleRecord = useCallback(() => {
+    void ensureAudioStarted();
+    const rec = runRef.current;
+
+    // If currently armed or recording, stop/cancel cleanly
+    if (rec.status === 'armed' || rec.status === 'recording') {
+      rec.status = rec.splits.length > 0 ? 'finished' : 'idle';
+      setRunStatus(rec.status);
+      return;
+    }
+
+    // Arm a fresh run: stop vehicle speed to 0 while keeping gear (so user can launch immediately!)
+    if (simRef.current) {
+      simRef.current.state.speedMs = 0;
+      simRef.current.state.speedKmh = 0;
+    }
+    const unit = speedUnitRef.current;
+    rec.status = 'armed';
+    rec.elapsedSec = 0;
+    rec.nextMilestoneIdx = 1;
+    rec.unit = unit;
+    rec.peakSpeed = 0;
+    rec.splits = [];
+
+    setRunUnit(unit);
+    setRunSplits([]);
+    setRunElapsedSec(0);
+    setRunPeakSpeed(0);
+    setRunStatus('armed');
+  }, [ensureAudioStarted]);
+
+  const handleClearRecord = useCallback(() => {
+    const rec = runRef.current;
+    rec.status = 'idle';
+    rec.elapsedSec = 0;
+    rec.nextMilestoneIdx = 1;
+    rec.peakSpeed = 0;
+    rec.splits = [];
+    setRunStatus('idle');
+    setRunSplits([]);
+    setRunElapsedSec(0);
+    setRunPeakSpeed(0);
   }, []);
 
   // Keyboard controls
@@ -371,11 +445,62 @@ export function App() {
         ctrl.clutch += (targetClutch - ctrl.clutch) * Math.min(1, frameDt * 24);
 
         // Sub-step physics for stability at high RPM
+        const userHoldingGas =
+          keysRef.current.throttle || pointerPedalsRef.current.throttle > 0.02;
+        const rec = runRef.current;
+        let splitsChanged = false;
+        let statusChanged = false;
+
         let remaining = frameDt;
         while (remaining > 0) {
           const dt = Math.min(SUBSTEP_DT, remaining);
           sim.step(dt, ctrl);
           remaining -= dt;
+
+          // Run Recorder logic (uses REAL user gas input, NOT auto-lifted manual-assist throttle!)
+          if (rec.status === 'armed') {
+            if (userHoldingGas && sim.state.gear >= 1 && sim.state.speedMs > 0.02) {
+              rec.status = 'recording';
+              rec.elapsedSec = 0;
+              statusChanged = true;
+            }
+          } else if (rec.status === 'recording') {
+            if (!userHoldingGas) {
+              // User actually released the gas pedal -> finish recording!
+              rec.status = 'finished';
+              statusChanged = true;
+            } else {
+              rec.elapsedSec += dt;
+              const stepSize = rec.unit === 'mph' ? 60 : 100;
+              const currentSpeed =
+                rec.unit === 'mph' ? sim.state.speedKmh * 0.621371 : sim.state.speedKmh;
+              if (currentSpeed > rec.peakSpeed) {
+                rec.peakSpeed = currentSpeed;
+              }
+              while (currentSpeed >= rec.nextMilestoneIdx * stepSize) {
+                const targetSpeed = rec.nextMilestoneIdx * stepSize;
+                rec.splits = [
+                  ...rec.splits,
+                  {
+                    targetSpeed,
+                    unit: rec.unit,
+                    timeSec: rec.elapsedSec,
+                  },
+                ];
+                rec.nextMilestoneIdx += 1;
+                splitsChanged = true;
+              }
+            }
+          }
+        }
+
+        if (splitsChanged) {
+          setRunSplits(rec.splits);
+        }
+        if (statusChanged) {
+          setRunStatus(rec.status);
+          setRunElapsedSec(rec.elapsedSec);
+          setRunPeakSpeed(Math.round(rec.peakSpeed));
         }
 
         // Push telemetry to AudioWorklet (using effectiveThrottle so lift-off during shifts is audible!)
@@ -407,6 +532,10 @@ export function App() {
             brake: ctrl.brake,
             clutch: st.isShifting ? st.effectiveClutch : ctrl.clutch,
           });
+          if (rec.status === 'recording') {
+            setRunElapsedSec(rec.elapsedSec);
+            setRunPeakSpeed(Math.round(rec.peakSpeed));
+          }
         }
       }
 
@@ -537,6 +666,25 @@ export function App() {
 
           <button
             type="button"
+            className={`btn ${
+              runStatus === 'recording'
+                ? 'btn-rec-live'
+                : runStatus === 'armed'
+                  ? 'btn-rec-armed'
+                  : 'btn-ghost'
+            }`}
+            onClick={handleToggleRecord}
+            title="Record 0-100 / 0-200 km/h (or 0-60 / 0-120 mph) acceleration run; stops when you release gas"
+          >
+            {runStatus === 'recording'
+              ? `● REC ${runElapsedSec.toFixed(2)}s`
+              : runStatus === 'armed'
+                ? '● Armed (Hit Gas!)'
+                : 'Start Record'}
+          </button>
+
+          <button
+            type="button"
             className={`btn ${dragsterMode ? 'btn-dragster-on' : 'btn-ghost'}`}
             onClick={() => {
               void ensureAudioStarted();
@@ -566,6 +714,57 @@ export function App() {
           </button>
         </div>
       </header>
+
+      {/* Acceleration Run Splits Bar (visible when armed, recording, or finished) */}
+      {runStatus !== 'idle' && (
+        <section className="run-bar" aria-label="Acceleration Run Timer" aria-live="polite">
+          <div className="run-bar-head">
+            <div className="run-status-group">
+              <span className={`run-dot run-dot--${runStatus}`} />
+              <strong>
+                {runStatus === 'armed'
+                  ? `Ready (${runUnit === 'mph' ? '60 mph' : '100 km/h'} steps) — Shift into gear & hold GAS to launch`
+                  : runStatus === 'recording'
+                    ? `Recording Run · ${runElapsedSec.toFixed(2)}s`
+                    : `Run Complete · ${runElapsedSec.toFixed(2)}s · Peak ${runPeakSpeed} ${
+                        runUnit === 'mph' ? 'MPH' : 'KM/H'
+                      }`}
+              </strong>
+            </div>
+            <div className="run-bar-actions">
+              {runStatus === 'finished' && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={handleToggleRecord}
+                >
+                  New Run
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={handleClearRecord}
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+
+          {runSplits.length > 0 && (
+            <div className="splits-row">
+              {runSplits.map((sp) => (
+                <div key={`${sp.unit}-${sp.targetSpeed}`} className="split-chip">
+                  <span className="split-label">
+                    0–{sp.targetSpeed} {sp.unit === 'mph' ? 'mph' : 'km/h'}
+                  </span>
+                  <strong className="split-time">{sp.timeSec.toFixed(2)}s</strong>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Main Instrument Cluster */}
       <main className="main-grid">
