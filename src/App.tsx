@@ -120,6 +120,7 @@ export function App() {
   const [showPistons, setShowPistons] = useState<boolean>(true);
   const [pistonSlowMo, setPistonSlowMo] = useState<boolean>(false);
   const [keyboardMaxGas, setKeyboardMaxGas] = useState<number>(100);
+  const [speedUnit, setSpeedUnit] = useState<'kmh' | 'mph'>('kmh');
 
   const [hud, setHud] = useState<HudSnapshot>({
     gear: 0,
@@ -175,6 +176,7 @@ export function App() {
   const fuelTypeRef = useRef<FuelType>('gasoline');
   const keyboardMaxGasRef = useRef<number>(100);
   const popModeRef = useRef<ExhaustPopMode>('mild');
+  const speedUnitRef = useRef<'kmh' | 'mph'>('kmh');
 
   // Sync React state -> simulation controls ref
   useEffect(() => {
@@ -215,6 +217,10 @@ export function App() {
   useEffect(() => {
     popModeRef.current = popMode;
   }, [popMode]);
+
+  useEffect(() => {
+    speedUnitRef.current = speedUnit;
+  }, [speedUnit]);
 
   useEffect(() => {
     audioRef.current?.setVolume(volume);
@@ -418,7 +424,10 @@ export function App() {
 
   // Stable getter callbacks for 60fps canvas components
   const getRpm = useCallback(() => simRef.current?.state.rpm ?? 0, []);
-  const getSpeed = useCallback(() => simRef.current?.state.speedKmh ?? 0, []);
+  const getSpeed = useCallback(() => {
+    const kmh = simRef.current?.state.speedKmh ?? 0;
+    return speedUnitRef.current === 'mph' ? kmh * 0.621371 : kmh;
+  }, []);
   const getState = useCallback(
     (): SimState => simRef.current!.state,
     []
@@ -436,9 +445,10 @@ export function App() {
   }, []);
   const getSpeedSubText = useCallback(() => {
     const st = simRef.current?.state;
-    if (!st) return 'KM/H';
-    if (st.speedMs < -0.15) return 'KM/H ◀ BACK';
-    return st.gear === -1 ? 'KM/H (REV)' : 'KM/H';
+    const unitLabel = speedUnitRef.current === 'mph' ? 'MPH' : 'KM/H';
+    if (!st) return unitLabel;
+    if (st.speedMs < -0.15) return `${unitLabel} ◀ BACK`;
+    return st.gear === -1 ? `${unitLabel} (REV)` : unitLabel;
   }, []);
 
   // Compute analog 0.06..1.0 pedal travel from vertical touch/pointer position
@@ -517,6 +527,15 @@ export function App() {
             aria-pressed={ignitionOn}
           >
             {ignitionOn ? 'Ignition: ON' : 'Ignition: OFF'}
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => setSpeedUnit((u) => (u === 'kmh' ? 'mph' : 'kmh'))}
+            title="Switch speedometer between KM/H and MPH"
+          >
+            Unit: {speedUnit === 'kmh' ? 'KM/H' : 'MPH'}
           </button>
 
           <button type="button" className="btn btn-ghost" onClick={handleReset}>
@@ -783,9 +802,9 @@ export function App() {
             <div className="gauge-slot">
               <AnalogGauge
                 label="Speedometer"
-                unit="KM/H"
-                maxValue={320}
-                majorStep={40}
+                unit={speedUnit === 'mph' ? 'MPH' : 'KM/H'}
+                maxValue={speedUnit === 'mph' ? 200 : 320}
+                majorStep={speedUnit === 'mph' ? 20 : 40}
                 minorPerMajor={4}
                 accentColor="#38bdf8"
                 getValue={getSpeed}
