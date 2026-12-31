@@ -29,6 +29,7 @@ import {
 import { EngineAudioEngine, type ExhaustPopMode } from './audio/engineAudio';
 import { AnalogGauge } from './components/AnalogGauge';
 import { CylinderVisualizer } from './components/CylinderVisualizer';
+import { MechanicalOdometer } from './components/MechanicalOdometer';
 
 interface RunSplit {
   targetSpeed: number;
@@ -317,6 +318,10 @@ export function App() {
     simRef.current?.refuel(controlsRef.current.tankCapacityL);
   }, [ensureAudioStarted]);
 
+  const handleResetOdometer = useCallback(() => {
+    simRef.current?.resetOdometer();
+  }, []);
+
   const handleToggleRecord = useCallback(() => {
     void ensureAudioStarted();
     const rec = runRef.current;
@@ -589,6 +594,7 @@ export function App() {
     const kmh = simRef.current?.state.speedKmh ?? 0;
     return speedUnitRef.current === 'mph' ? kmh * 0.621371 : kmh;
   }, []);
+  const getDistanceMeters = useCallback(() => simRef.current?.state.distanceMeters ?? 0, []);
   const getState = useCallback(
     (): SimState => simRef.current!.state,
     []
@@ -1080,6 +1086,11 @@ export function App() {
                 accentColor="#38bdf8"
                 getValue={getSpeed}
                 getSubText={getSpeedSubText}
+              />
+              <MechanicalOdometer
+                getDistanceMeters={getDistanceMeters}
+                unit={speedUnit}
+                onReset={handleResetOdometer}
               />
               <span className="gauge-caption">
                 Weight {(dragsterMode ? 1050 : carWeightKg).toLocaleString()} kg · Final{' '}

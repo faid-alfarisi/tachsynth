@@ -38,6 +38,7 @@ export interface SimState {
   bovIntensity: number; // 0..1 blow-off valve / flutter release
   fuelLiters: number; // Remaining fuel in liters
   outOfFuel: boolean;
+  distanceMeters: number; // Trip odometer distance in meters
   shiftLight: boolean;
   isStalled: boolean;
   rpmVelocity: number; // RPM/s for needle damping / shift feel
@@ -71,6 +72,7 @@ export function createInitialSimState(preset: EnginePreset): SimState {
     bovIntensity: 0,
     fuelLiters: 50,
     outOfFuel: false,
+    distanceMeters: 0,
     shiftLight: false,
     isStalled: false,
     rpmVelocity: 0,
@@ -311,15 +313,21 @@ export class DrivetrainSimulator {
     }
   }
 
+  public resetOdometer(): void {
+    this.state.distanceMeters = 0;
+  }
+
   public resetVehicle(): void {
     const keepFuel = this.state.fuelLiters;
     const keepEmpty = this.state.outOfFuel;
+    const keepDistance = this.state.distanceMeters;
     this.cancelShift();
     this.autoShiftCooldown = 0;
     this.cvtRatio = 3.4;
     this.state = createInitialSimState(this.preset);
     this.state.fuelLiters = keepFuel;
     this.state.outOfFuel = keepEmpty;
+    this.state.distanceMeters = keepDistance;
     this.limiterTimer = 0;
   }
 
@@ -666,6 +674,7 @@ export class DrivetrainSimulator {
 
     // 7. Derived telemetry & realistic fuel consumption
     s.speedKmh = Math.abs(s.speedMs) * 3.6;
+    s.distanceMeters += Math.abs(s.speedMs) * dt;
     s.torqueNm = Math.max(0, combustionTorque);
     s.horsepower = (s.torqueNm * s.rpm) / 7127; // metric HP
 
@@ -742,5 +751,6 @@ export class DrivetrainSimulator {
       s.speedMs = nextSpeed;
     }
     s.speedKmh = Math.abs(s.speedMs) * 3.6;
+    s.distanceMeters += Math.abs(s.speedMs) * dt;
   }
 }
